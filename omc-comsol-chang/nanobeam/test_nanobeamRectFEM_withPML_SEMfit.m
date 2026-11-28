@@ -4,15 +4,15 @@ clear all; close all; clc
 
 %% geometry parameters
 % unit cell params
-P.xsect = 'isoFit';                       % beam cross sectional shape - 'tri' or 'rect' or 'isoFit'
+P.xsect = 'rect';                       % beam cross sectional shape - 'tri' or 'rect' or 'isoFit'
 P.celltype = 'hole';                    % specify what type of unit cells we are simulating
 P.beamMat = 'diamond';                  % beam material name
 P.anisoMat = 1;
 
 P.a = 529e-9;                           % nominal lattice constant
-P.w = 711.76e-9;                           % beam width
+P.w = 758.82e-9;                           % beam width
 P.theta = 30;                           % etch angle in degrees (no effect for rect cross section)
-P.th = 310.75e-9+P.w/(2*sqrt(3));                          % beam thickness
+P.th = 339.74e-9;                          % beam thickness
 P.hx = 197e-9;                          % nominal hole height (along x-axis)
 P.hy = 578e-9;                          % nominal hole width (along y-axis)
 % fit the sem of the fabricated omc 
@@ -80,7 +80,7 @@ if P.useManualGeom
     if isempty(scriptDir)
         scriptDir = pwd;                % e.g. run as a section
     end
-    P.semFile = fullfile(scriptDir,'SEM_data','omc_v2_dose470_a2MN3w0.csv');
+    P.semFile = fullfile(scriptDir,'SEM_data','omc_v2_dose440_a0MN5w1.csv');
     P.semCenterHole = [];               % file hole index of the cavity centre; [] = from hx/hy symmetry
     P.semHalf = 'both';                 % 'both' (asymCav = 1) | 'average' | 'right' | 'left'
     P.semEndTaper = 'holes';            % one-sided end taper: 'holes' | 'wvgmir' | 'drop'
@@ -239,7 +239,7 @@ P.max_dof = 5e6;                        % max # of degrees of freedom
 %% single run
 % data location to save files in
 currentDate = datestr(now,'mmddyyyy');
-datLoc = [fullfile('.','test','1D_OMC_hole_isoFit',currentDate),filesep];
+datLoc = [fullfile('.','test','1D_OMC_hole',currentDate),filesep];
 [ds,model] = RunNanobeamFEM(P,datLoc);
 
 
