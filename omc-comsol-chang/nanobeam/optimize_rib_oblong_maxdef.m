@@ -221,7 +221,7 @@ OPT.optimizer = 'bayesopt';
 %                remote workstation cannot be launched by MATLAB).
 OPT.useStore     = 1;
 OPT.storeBackend = 'jsonl';
-OPT.runId        = 'ribOblongMaxdef_trial4';
+OPT.runId        = 'ribOblongMaxdef_trial5_45degCrystalAxisRotated';
 OPT.dbPath       = fullfile('.', 'test', '1D_OMC_rib', 'optim_runs.sqlite3');
 OPT.resume       = 1;
 
@@ -320,7 +320,7 @@ P.xsect    = 'rect';
 P.celltype = 'rib';
 P.beamMat  = 'diamond';
 P.anisoMat = 1;
-P.rxtal    = 0;
+P.rxtal    = 45;
 P.rxtalInFilename = 1;
 
 P.a  = 650e-9;      % mirror lattice constant (cell width)
@@ -337,7 +337,7 @@ P.d = 0;            % sidewall angle (rad); d ~= 0 needs r1 = r2 = 0
 
 P.ncellHalf = 30;
 P.ribatctr  = 1;    % rib at the cavity centre
-P.ndef      = 7;
+P.ndef      = 10;
 P.maxdef    = maxdef_0;     % start value - overwritten every evaluation
 P.taperFunc = 'cubic';
 P.taperConvention = 'centerspacing';
