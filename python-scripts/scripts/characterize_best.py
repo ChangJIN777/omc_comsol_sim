@@ -60,7 +60,7 @@ def main():
     args.skip_characterization = False
 
     # Load best result
-    with open(json_path) as f:
+    with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
     succ = [r for r in data if r.get("status") == "success" and r.get("G_o", 0) > 0]
     if not succ:

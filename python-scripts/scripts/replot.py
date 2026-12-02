@@ -18,7 +18,7 @@ ap.add_argument("--json", default="results/opt_results_t5d_iso.json")
 ap.add_argument("--fig",  default="results/figures/opt_progress_iso.png")
 args = ap.parse_args()
 
-with open(args.json) as f:
+with open(args.json, encoding="utf-8") as f:
     data = json.load(f)
 
 all_scores = [r["score"] for r in data]

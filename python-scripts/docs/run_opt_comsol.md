@@ -323,3 +323,8 @@ means different things under each script** — don't compare across them.
 - **Three separate scoring definitions** exist in the repo
   (`run_opt_comsol.py`, `src/objective.py`, `migrate_t_bounds.py`), each with
   its own constants. Keep this in mind when rescoring old records.
+- **Text files are UTF-8.** The progress file, `char_log.txt`, JSON and the
+  YAML config are opened with `encoding="utf-8"`, and the characterization
+  subprocess runs with `PYTHONIOENCODING=utf-8`, because the dashboard glyphs
+  (`█ ░ → ≥`) crash the Windows default code page (cp1252). Open these files
+  as UTF-8 in other tools too.

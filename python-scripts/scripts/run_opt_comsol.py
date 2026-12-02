@@ -1623,7 +1623,7 @@ def _dump_all_modes(model, dset, ev, ev_solnum, g, study, outer, field_exprs, ta
             fname = (f"{study_slug}_solnum{solnum}_outer{outer}_"
                      f"{'_'.join(labels)}_abs_grid50x50.txt")
             lines.append(f"{solnum}  {f_hz:.6e}  {f_hz*1e-12:.4f}  {fname}")
-        with open(manifest_path, "w") as f:
+        with open(manifest_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         print(f"    [modes] dumped {len(ev)} modes -> {manifest_path}")
         return manifest_path
@@ -2461,7 +2461,7 @@ def _save_progress(st, path, out_json, require_opt=True, require_mech=True,
     lines.append("=" * 36)
 
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 
 
@@ -2475,7 +2475,7 @@ def main():
                          "(default: configs/run_opt_comsol.yaml)")
     cli = ap.parse_args()
 
-    with open(cli.config) as fh:
+    with open(cli.config, encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
 
     # Rib cell: its own loop (scripts/run_opt_comsol_rib.py). Hole configs have
@@ -2590,10 +2590,10 @@ def main():
             import shutil
             bak = args.out_json + ".bak"
             shutil.copy2(args.out_json, bak)
-            print(f"Fresh start: backed up {len(json.load(open(bak)))} prior results "
+            print(f"Fresh start: backed up {len(json.load(open(bak, encoding='utf-8')))} prior results "
                   f"to {bak}")
         else:
-            with open(args.out_json) as fh:
+            with open(args.out_json, encoding="utf-8") as fh:
                 prior = json.load(fh)
             print(f"Auto-resumed: loaded {len(prior)} prior results from {args.out_json}")
 
@@ -2818,8 +2818,12 @@ def main():
                "--xsect",      xsect]
         if not args.compute_fy:
             cmd.append("--no-fy")
-        with open(char_log, "w") as char_log_fh:
-            proc = subprocess.run(cmd, stdout=char_log_fh, stderr=subprocess.STDOUT)
+        # The child prints the same dashboard glyphs (arrows, box-drawing);
+        # with stdout redirected to a file it would otherwise encode them with
+        # the locale code page (cp1252 on Windows) and crash.
+        with open(char_log, "w", encoding="utf-8") as char_log_fh:
+            proc = subprocess.run(cmd, stdout=char_log_fh, stderr=subprocess.STDOUT,
+                                  env=dict(os.environ, PYTHONIOENCODING="utf-8"))
         if proc.returncode == 0:
             print(f"  [char] Done → {os.path.join(out_dir, 'best_characterization.png')}")
         else:
@@ -2837,7 +2841,7 @@ def _save_json(results, path):
     for r in results:
         s = {k: v for k, v in r.items() if not k.startswith("_")}
         slim.append(s)
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8") as fh:
         json.dump(slim, fh, indent=2, default=lambda x: float(x) if hasattr(x, "__float__") else str(x))
 
 

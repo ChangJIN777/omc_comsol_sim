@@ -48,7 +48,7 @@ _RIB_OPTION_KEYS = ("mech_gap_mode", "n_k", "n_bands_mech", "optical_study",
 
 
 def _load_targets():
-    with open(os.path.join(_CFG_DIR, "targets.yaml")) as fh:
+    with open(os.path.join(_CFG_DIR, "targets.yaml"), encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
 
@@ -75,7 +75,7 @@ def _save_json(results, path):
     """All records, without the `_`-prefixed band arrays (those are in sqlite)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     slim = [{k: v for k, v in r.items() if not k.startswith("_")} for r in results]
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8") as fh:
         json.dump(slim, fh, indent=2)
 
 
@@ -258,7 +258,7 @@ def main_rib(cfg, cfg_path):
             shutil.copy2(out_json, out_json + ".bak")
             print(f"Fresh start: backed up prior results to {out_json}.bak")
         else:
-            with open(out_json) as fh:
+            with open(out_json, encoding="utf-8") as fh:
                 prior = json.load(fh)
             print(f"Auto-resumed: loaded {len(prior)} prior results from {out_json}")
 
@@ -365,10 +365,11 @@ def main_rib(cfg, cfg_path):
     # Fresh process -> clean COMSOL state, as for the hole cell.
     log = os.path.join(os.path.dirname(out_fig) or ".", "char_log_rib.txt")
     print(f"\n  [char] characterizing the best cell in a fresh process -> {log}")
-    with open(log, "w") as fh:
+    with open(log, "w", encoding="utf-8") as fh:
         proc = subprocess.run([sys.executable, os.path.abspath(__file__),
                                "--characterize", "--config", cfg_path],
-                              stdout=fh, stderr=subprocess.STDOUT)
+                              stdout=fh, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     print("  [char] done" if proc.returncode == 0
           else f"  [char] FAILED (exit code {proc.returncode}); see {log}")
 
@@ -387,7 +388,7 @@ def characterize_rib(cfg):
                                opt_sweep_at, rib_k_grid, study_z_family,
                                select_gap_by_value)
 
-    with open(cfg["out_json"]) as fh:
+    with open(cfg["out_json"], encoding="utf-8") as fh:
         results = json.load(fh)
     opts = _rib_options(cfg)
     # the crystal rotation of this config; records without rxtal_deg are 0
@@ -529,7 +530,7 @@ def _cli():
     ap.add_argument("--characterize", action="store_true",
                     help="only characterize the best result in out_json")
     cli = ap.parse_args()
-    with open(cli.config) as fh:
+    with open(cli.config, encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
     if cfg.get("celltype") != "rib":
         ap.error("this script needs a config with `celltype: rib`")
