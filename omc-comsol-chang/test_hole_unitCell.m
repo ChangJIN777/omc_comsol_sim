@@ -2,7 +2,7 @@ clear all; clc; close all;
 clear P;
 
 %% unit cell params 
-P.xsect = 'isoFit';                    % beam cross sectional shape - 'tri' or 'rect' or 'isoFit'
+P.xsect = 'rect';                    % beam cross sectional shape - 'tri' or 'rect' or 'isoFit'
 P.beamMat = 'diamond';                  % beam material name
 P.celltype = 'hole';                   % specify the cell type
 P.unitcell = 'rectrangular';                  % specify the shape of the unit cell
@@ -11,18 +11,18 @@ P.maxdef = 0.15;                     % defect percentage
 P.oblong = 0.7265;                      % oblong parameter (zero if holes are not changed)
 % unit cell params 
 % for the mirror region 
-P.a = 528e-9;              % lattice constant 
-P.hx = 197e-9;              % the diameter of the hole in x 
-P.hy = 578e-9;              % the diameter of the hole in y
+P.a = 515e-9;              % lattice constant 
+P.hx = 212e-9;              % the diameter of the hole in x 
+P.hy = 495e-9;              % the diameter of the hole in y
 % % for the defect region 
 % P.a = (1-P.maxdef)*650e-9;              % lattice constant 
 % P.hx = ((1-P.maxdef)^(1-P.oblong))*343e-9;              % the diameter of the hole in x 
 % P.hy = ((1-P.maxdef)^(1+P.oblong))*617e-9;              % the diameter of the hole in y
-P.beam_width = 750e-9; % the width of the unit cell
+P.beam_width = 752.94e-9; % the width of the unit cell
 P.d_in = 0; % the sidewall angle for the inside
 P.d_out = 0; % the sidewall angle for the outside
 
-P.th = 500e-9;             % height (along x) of cross (for celltype = 'hollow')
+P.th = 331.5e-9;             % height (along x) of cross (for celltype = 'hollow')
                             % or of inner block (for celltype = 'solid')
 
 P.nperiod = 1;  % no. of periods to simulate for
@@ -33,7 +33,7 @@ P.kpts = 7;                             % no. of k-points, EXCLUDING gamma point
 P.nbands = 10;                           % no. of bands to solve for
 
 % simulation parameters 
-P.TwoSymPlanes = 0;                     % 1 to solve the band with both y and z symmetry; 0 to solve with only z/y symmetry
+P.TwoSymPlanes = 1;                     % 1 to solve the band with both y and z symmetry; 0 to solve with only z/y symmetry
 P.zSymCondition = 0;                    % for the single symmetry case: 1 for z symmetry and 0 for y symmetry 
 P.solveasym = 1;                        % 1 to solve for antisymmetric bands
 P.completeBandGaps = 1;                 % 1 to plot complete bandgaps (across all symmetries)
@@ -59,7 +59,7 @@ P.meshSize = 4;                         % mesh quality for mechanical simulation
 P.fixed_bc = 0;                       % 1 to fixed the boundaries for xz planes at y = +/- w/2
 
 P.anisoMat = 1;
-P.rxtal = 45;                           % ccw rotation of elasticity matrix in deg 
+P.rxtal = 0;                           % ccw rotation of elasticity matrix in deg 
                                         % from <100> inplane direction about <100> surface normal
 
 %% define the maximum number of degree of freedom to limit the simulation time

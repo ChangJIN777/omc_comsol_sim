@@ -26,7 +26,7 @@ P.t  = 280e-9;                          % rib width along x
 P.s  = 100e-9;                          % spine width along y
 P.th = 250e-9;                          % EFFECTIVE thickness of the template
                                         % (z-offset defect); nominal 120e-9
-P.r1 = 40e-9;                           % concave rib/spine fillet (TODO: IR-set value)
+P.r1 = 60e-9;                           % concave rib/spine fillet (TODO: IR-set value)
 P.r2 = 40e-9;                           % convex rib-tip fillet    (TODO: IR-set value)
 % rib tip-to-tip width w = 2L (at the bottom face; fillets and spine do not change
 % it). Precedence: P.L > P.w (one constant width, no taper) > P.w_mirror (+ P.w_ctr,
@@ -44,9 +44,9 @@ P.d = 0;                                % sidewall angle in RADIANS; d ~= 0 need
 % cavity taper
 P.ncellHalf = 30;                       % cells in x >= 0 half, centre counted once
 P.ribatctr = 1;                         % 1/0 for rib/spine gap at the centre
-P.ndef = 7;                             % taper length in cells
-P.maxdef = 0.1765;                         % centre a = a*(1 - maxdef)
-P.taperFunc = 'quadratic';              % linear/cubic/quadratic/none
+P.ndef = 10;                             % taper length in cells
+P.maxdef = 0.12;                         % centre a = a*(1 - maxdef)
+P.taperFunc = 'cubic';              % linear/cubic/quadratic/none
 P.taperConvention = 'centerspacing';    % 'centerspacing' (default, CreateNanobeamGeom:
                                         % x_{n+1} = x_n + a_{n+1}) or 'cellwidth' (the
                                         % template's; reproduces its positions); see README
