@@ -7,6 +7,14 @@ Mechanical target: breathing (fy > 0.5) gap >= 20%, center in 5-10 GHz
 Runs all COMSOL solves through the already-open COMSOL model (cached by
 comsol_client).  Uses Optuna (TPE) if installed, else Halton random search.
 
+Optics engine (`optical:` in the config): comsol (default) or tidy3d. With
+tidy3d the optical gap comes from Tidy3D FDTD on the Flexcompute cloud (COSTS
+FlexCredits; opt in with the `tidy3d:` section, see src/optical_tidy3d.py);
+mechanics stays in COMSOL. Optics then runs BEFORE mechanics, so a candidate
+Tidy3D refuses to run (cloud not allowed, dry run, budget reached, ...) costs
+no COMSOL time: that record is saved with status "optical_not_run" and the
+loop stops.
+
 Usage:
     python scripts/run_opt_comsol.py                              # uses configs/run_opt_comsol.yaml
     python scripts/run_opt_comsol.py --config path/to/run_opt_comsol.yaml
@@ -244,7 +252,7 @@ def score_result(G_o, G_m, f_o_c, f_m_c, t=None, w=None, a=None, *, require_opt=
 LEGACY_INDEX = 2.40     # n of the templates; ids made with it carry no index
 
 
-def _make_id(params: dict, xsect=None, index=None) -> str:
+def _make_id(params: dict, xsect=None, index=None, optical_tag=None) -> str:
     """Hash physical geometry (nm-rounded) — bounds-independent unique ID.
 
     The cross-section and the diamond index are part of the hash whenever
@@ -252,12 +260,18 @@ def _make_id(params: dict, xsect=None, index=None) -> str:
     so a rect record never replaces a wedge one for the same geometry, nor an
     n = 2.386 record one made with n = 2.40. The legacy combination keeps the
     id it always had.
+
+    optical_tag: None for COMSOL optics (ids unchanged); for Tidy3D the
+    optical_tidy3d.id_settings string (engine, k sampling, index, numerics,
+    xsect), so a Tidy3D record never replaces a COMSOL one of the same cell.
     """
     key = {k: round(v * 1e9, 2) for k, v in sorted(params.items())}
     if xsect is not None and xsect != LEGACY_XSECT["hole"]:
         key["xsect"] = xsect
     if index is not None and abs(index - LEGACY_INDEX) > 1e-9:
         key["n_diamond"] = round(float(index), 6)
+    if optical_tag is not None:
+        key["optical"] = optical_tag
     key = json.dumps(key, sort_keys=True)
     return "opt_" + hashlib.sha1(key.encode()).hexdigest()[:12]
 
@@ -265,8 +279,18 @@ def _make_id(params: dict, xsect=None, index=None) -> str:
 def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
              study_mech, study_opt, compute_fy=True,
              require_opt=True, require_mech=True,
-             g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH, xsect=None):
+             g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH, xsect=None,
+             optical="comsol", tidy3d_options=None, tidy3d_tag=None,
+             index=None, verbose=True):
     """Set geometry, run both sweeps, return result dict.
+
+    optical: "comsol" (default, unchanged) or "tidy3d". With "tidy3d" the
+    optical gap comes from optical_tidy3d.run_optical_tidy3d (cloud, COSTS
+    FlexCredits, gated by tidy3d_options = the `tidy3d:` config section) and
+    is computed BEFORE the mechanical sweep. A Tidy3DNotRun (nothing run,
+    nothing charged) propagates to the caller, which saves a not-run record
+    and stops the loop. tidy3d_tag / index: the id tag and diamond index of
+    the Tidy3D options (main() computes them once); None for COMSOL.
 
     xsect: cross-section of the loaded template ("wedge" = legacy default,
     omc_unitcell_iso.mph; "rect" = omc_unitcell.mph). OPTICS only: for "rect"
@@ -286,6 +310,28 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
     later. require_opt/require_mech and the thresholds used are stored in
     the record itself so mixed-mode result files stay self-describing.
     """
+    xsect = resolve_xsect(LEGACY_XSECT["hole"] if xsect is None else xsect)
+    if index is None:
+        index = diamond_index()
+    rid = _make_id(g.as_dict(), xsect, index, tidy3d_tag)
+
+    # ── Optical, Tidy3D (before mechanics: a refused run costs no COMSOL time)
+    t3d_record = {}
+    z_family, z_info = None, {}
+    if optical == "tidy3d":
+        from optical_tidy3d import run_optical_tidy3d
+        o = run_optical_tidy3d(
+            g, celltype="hole", eval_id=rid, f_target=OPT_F_TARGET,
+            options=tidy3d_options, optical_study=study_opt, n_k_default=n_k,
+            xsect=xsect, verbose=verbose,
+            on_progress=lambda m: print(f"       [tidy3d] {m}", flush=True))
+        gp_o = o["gap"]
+        k_o = np.asarray(o["k_frac"], dtype=float)
+        freqs_o = np.asarray(o["freqs_hz"], dtype=float)
+        t3d_record = o["record"]
+    elif optical != "comsol":
+        raise ValueError(f"unknown optical engine {optical!r}")
+
     for name, val in g.as_dict().items():
         model.parameter(name, f"{val}[m]")
 
@@ -307,19 +353,17 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
     G_m_largest   = gp_m_largest.normalized_gap if gp_m_largest.found else 0.0
     f_m_largest_c = gp_m_largest.f_center        if gp_m_largest.found else 0.0
 
-    # ── Optical ───────────────────────────────────────────────────────────────
+    # ── Optical, COMSOL ───────────────────────────────────────────────────────
     # Sweep zone-edge half of BZ (k ∈ [0.5,1.0]×π/a); detect gap nearest to
     # 1550 nm at zone edge then track across provided k-points.
-    xsect = resolve_xsect(LEGACY_XSECT["hole"] if xsect is None else xsect)
-    index = diamond_index()
-    z_family = study_z_family(study_opt, xsect)
-    z_info = {}
-    k_o, freqs_o = _opt_sweep(model, g, study_opt, n_k, n_bands_opt,
-                              z_family=z_family,
-                              thickness=THICKNESS_PARAM["hole"], info=z_info)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        gp_o = optical_gap_tracked(freqs_o)
+    if optical == "comsol":
+        z_family = study_z_family(study_opt, xsect)
+        k_o, freqs_o = _opt_sweep(model, g, study_opt, n_k, n_bands_opt,
+                                  z_family=z_family,
+                                  thickness=THICKNESS_PARAM["hole"], info=z_info)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            gp_o = optical_gap_tracked(freqs_o)
     G_o   = gp_o.normalized_gap if gp_o.found else 0.0
     f_o_c = gp_o.f_center        if gp_o.found else OPT_F_TARGET
 
@@ -327,12 +371,12 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
                       require_mech=require_mech, g_min_opt=g_min_opt,
                       g_min_mech=g_min_mech)
 
-    return dict(
-        id=_make_id(g.as_dict(), xsect, index),
+    rec = dict(
+        id=rid,
         u=[float(x) for x in u],
         params=g.as_dict(),
-        optical_backend="comsol", mech_backend="comsol",
-        optical_engine="comsol", xsect=xsect, optical_index=index,
+        optical_backend=optical, mech_backend="comsol",
+        optical_engine=optical, xsect=xsect, optical_index=index,
         optical_z_symmetry=z_mirror_symmetric(xsect),
         optical_z_family=z_family,
         # per k: every returned optical mode and its thickness-parity fraction
@@ -356,6 +400,10 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
         optical_center_frequency=float(f_o_c),
         mechanical_center_frequency=float(f_m_c),
     )
+    # Tidy3D: optical_tidy3d_detail (plan, cost, run_dir, x_point, ...),
+    # optical_gap_detail and its own _k_o/_freqs_o (k_frac, Hz; NaN -> None)
+    rec.update(t3d_record)
+    return rec
 
 
 # ── Optimizer (Optuna or Halton fallback) ─────────────────────────────────────
@@ -383,7 +431,11 @@ class HaltonSampler:
 
 def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                    require_opt=True, require_mech=True,
-                   g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH):
+                   g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH,
+                   optical_engine="comsol"):
+    """optical_engine: only prior records solved with this optics engine seed
+    the model (records without the field are COMSOL ones); COMSOL and Tidy3D
+    gaps of the same cell differ, so mixing them would confuse TPE."""
     try:
         import optuna
         from geometry import phys_to_u
@@ -397,9 +449,13 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
             dists = {f"u{i}": optuna.distributions.FloatDistribution(0, 1)
                      for i in range(5)}
             n_added = 0
+            n_other_engine = 0
             for r in prior_results:
                 params = r.get("params")
                 if params is None or r.get("status") not in ("success", None):
+                    continue
+                if (r.get("optical_engine") or "comsol") != optical_engine:
+                    n_other_engine += 1
                     continue
                 # Derive u from physical params with current bounds — no migration needed
                 u = phys_to_u(params, bounds)
@@ -429,7 +485,9 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                                                   value=float(sc))
                 study.add_trial(trial)
                 n_added += 1
-            print(f"  [Optuna] seeded with {n_added} prior results (re-scored, u from physics)")
+            print(f"  [Optuna] seeded with {n_added} prior results (re-scored, u from physics)"
+                  + (f"; {n_other_engine} prior result(s) of another optics engine "
+                     f"not used" if n_other_engine else ""))
         return ("optuna", study)
     except ImportError:
         return ("halton", HaltonSampler(seed=seed))
@@ -2399,12 +2457,11 @@ def main():
         from run_opt_comsol_rib import main_rib
         return main_rib(cfg, cli.config)
 
-    # The hole loop below solves optics in COMSOL only (the rib loop above also
-    # takes optical: tidy3d). Refuse another engine instead of ignoring the key.
-    if cfg.get("optical", "comsol") != "comsol":
-        print(f"[FAIL] optical: {cfg['optical']!r} is not available in this hole-cell "
-              "loop (COMSOL optics only). For Tidy3D on the hole cell use "
-              "scripts/run_one.py or scripts/run_loop.py with optical: tidy3d.")
+    # Optics engine: comsol (default) | tidy3d. Mechanics is always COMSOL.
+    optical = cfg.get("optical") or "comsol"
+    if optical not in ("comsol", "tidy3d"):
+        print(f"[FAIL] optical: {optical!r} is not available in this hole-cell "
+              "loop; use comsol or tidy3d.")
         sys.exit(2)
 
     # Populate a Namespace so the rest of main() keeps referring to args.<key>.
@@ -2440,6 +2497,29 @@ def main():
     xsect_given = cfg.get("xsect") is not None
     xsect = resolve_xsect(cfg.get("xsect") or LEGACY_XSECT["hole"])
     index = diamond_index()
+    # optical: tidy3d -> the `tidy3d:` section (cloud opt-in; its max_credits
+    # is the credit budget of this whole loop). Validated here, before COMSOL
+    # starts: an unknown key or bad value is an error, never a silent cost.
+    tidy3d_options = tidy3d_tag = None
+    if optical == "tidy3d":
+        from optical_tidy3d import Tidy3DOptions, id_settings, STUDY_TO_MODE
+        try:
+            t3d = Tidy3DOptions.from_config(cfg.get("tidy3d"))
+        except (TypeError, ValueError) as err:
+            print(f"[FAIL] tidy3d: {err}")
+            sys.exit(2)
+        if args.study_opt not in STUDY_TO_MODE:
+            print(f"[FAIL] optical: tidy3d needs study_opt in "
+                  f"{sorted(STUDY_TO_MODE)}, got {args.study_opt!r}")
+            sys.exit(2)
+        tidy3d_options = cfg.get("tidy3d") or {}
+        tidy3d_tag = id_settings(t3d, "hole", n_k_default=args.n_k, xsect=xsect)
+        index = t3d.index_value()
+        k_mode, n_k_t3d = t3d.k_sampling("hole", args.n_k)
+        print(f"Optics: Tidy3D (cloud, COSTS FlexCredits) | mode={t3d.mode}  "
+              f"allow_cloud={t3d.allow_cloud}  max_credits={t3d.max_credits}  "
+              f"k_mode={k_mode}" + (f" n_k={n_k_t3d}" if n_k_t3d else "")
+              + f"  keep_hdf5={t3d.keep_hdf5}  |  mechanics: COMSOL")
     try:
         template = template_path("hole", xsect, must_exist=True)
     except FileNotFoundError as err:
@@ -2474,7 +2554,8 @@ def main():
     compute_fy = args.compute_fy
     optimizer = make_optimizer(args.n_init, prior_results=prior, bounds=bounds,
                                require_opt=require_opt, require_mech=require_mech,
-                               g_min_opt=args.g_min_opt, g_min_mech=args.g_min_mech)
+                               g_min_opt=args.g_min_opt, g_min_mech=args.g_min_mech,
+                               optical_engine=optical)
     print(f"Optimizer: {optimizer[0]}  |  n_init={args.n_init}  "
           f"n_iter={args.n_iter}  n_k={args.n_k}  compute_fy={compute_fy}")
     print(f"Scoring: require_opt={require_opt} (g_min={args.g_min_opt})  "
@@ -2488,6 +2569,19 @@ def main():
     recent     = []         # rolling window of last 8 evaluated (not infeasible) records
     t_start    = time.time()
     print(f"Progress file: {args.progress_file}  (tail -f to monitor)")
+
+    # tidy3d.keep_hdf5: best -> only the best cell keeps its .hdf5 files.
+    # Seeded with the best Tidy3D cell of earlier sessions. See
+    # optical_tidy3d.Hdf5Keeper (same handling as run_opt_comsol_rib.py).
+    keeper = None
+    stopped = None          # Tidy3DNotRun kind that ended the loop, if any
+    if optical == "tidy3d":
+        from optical_tidy3d import Hdf5Keeper
+        keeper = Hdf5Keeper(tidy3d_options)
+        keeper.seed(prior)
+        if keeper.policy != "all":
+            print(f"Tidy3D keep_hdf5: {keeper.policy} (params.json, plan.json, "
+                  "bands.csv, evaluation.json are kept for every cell)")
 
 
     for it in range(args.n_iter):
@@ -2509,9 +2603,11 @@ def main():
         ok, reasons = check_feasibility(g, bounds, xsect if xsect_given else None)
 
         if not ok:
-            rec = dict(id=_make_id(g.as_dict(), xsect, index), u=u, score=-10.0, G_o=0.0, G_m=0.0,
+            rec = dict(id=_make_id(g.as_dict(), xsect, index, tidy3d_tag), u=u,
+                       score=-10.0, G_o=0.0, G_m=0.0,
                        status="infeasible", reasons=reasons, xsect=xsect,
-                       optical_backend="comsol", mech_backend="comsol",
+                       optical_backend=optical, mech_backend="comsol",
+                       optical_engine=optical,
                        optical_gap=0.0, mechanical_gap=0.0,
                        optical_center_frequency=0.0,
                        mechanical_center_frequency=0.0,
@@ -2536,15 +2632,34 @@ def main():
                            compute_fy=compute_fy,
                            require_opt=require_opt, require_mech=require_mech,
                            g_min_opt=args.g_min_opt, g_min_mech=args.g_min_mech,
-                           xsect=xsect)
+                           xsect=xsect, optical=optical,
+                           tidy3d_options=tidy3d_options, tidy3d_tag=tidy3d_tag,
+                           index=index)
         except Exception as e:
-            rec = dict(id=_make_id(g.as_dict(), xsect, index), u=u, score=-5.0, G_o=0.0, G_m=0.0,
+            rec = dict(id=_make_id(g.as_dict(), xsect, index, tidy3d_tag), u=u,
+                       score=-5.0, G_o=0.0, G_m=0.0,
                        status="failed", error=str(e), xsect=xsect,
-                       optical_backend="comsol", mech_backend="comsol",
+                       optical_backend=optical, mech_backend="comsol",
+                       optical_engine=optical, optical_index=index,
                        optical_gap=0.0, mechanical_gap=0.0,
                        optical_center_frequency=0.0,
                        mechanical_center_frequency=0.0,
                        params=g.as_dict())
+            if getattr(e, "tidy3d_stop", None):
+                # Tidy3D did not run (cloud not allowed, dry run, estimate,
+                # credit budget reached, ...) and would not for the next
+                # candidate either; nothing was charged, mechanics was not
+                # run. Save the record (status optical_not_run, id suffixed
+                # with the stop kind) and stop. Not a result: the optimizer
+                # is not told.
+                from optical_tidy3d import not_run_record
+                rec = not_run_record(rec, e)
+                save_result(rec)
+                results.append(rec)
+                _save_json(results, args.out_json)
+                stopped = rec["optical_tidy3d_stop"]
+                print(f"[{it:3d}] STOP ({stopped}): {rec['error']}")
+                break
             print(f"       [FAIL] {e}")
 
         sc = rec["score"]
@@ -2581,14 +2696,26 @@ def main():
         _plot_progress(results, args.out_fig, require_opt=require_opt,
                        require_mech=require_mech, g_min_opt=args.g_min_opt,
                        g_min_mech=args.g_min_mech)
+        if keeper is not None:
+            # only now, with the record in sqlite and out_json: an interrupted
+            # run never lacks files of a cell that was not yet superseded
+            keeper.update(rec)
 
     # ── Final report ─────────────────────────────────────────────────────────
     elapsed_total = time.time() - t_start
     print("\n" + "=" * 60)
-    print("OPTIMIZATION COMPLETE")
+    print("OPTIMIZATION COMPLETE" if stopped is None
+          else f"OPTIMIZATION STOPPED (tidy3d: {stopped})")
     print("=" * 60)
     print(f"Total wall time : {_fmt_time(elapsed_total)}")
     print(f"Evaluations     : {n_eval} successful  ({args.n_iter} iterations total)")
+    if optical == "tidy3d":
+        from optical_tidy3d import session_credits
+        print(f"Tidy3D cost estimates of this run: {session_credits():.3f} FlexCredits")
+        if keeper is not None and keeper.active:
+            kept = keeper.best[1] if keeper.best else "none"
+            print(f"Tidy3D keep_hdf5: best -> {keeper.freed_bytes / 1e6:.1f} MB "
+                  f"deleted; .hdf5 kept for: {kept}")
     # Report best new result found this run
     if best_rec:
         best = best_rec
@@ -2619,7 +2746,13 @@ def main():
     # COMSOL instance, completely isolated from the optimizer's model state.
     out_dir  = os.path.dirname(args.out_fig)
     char_log = os.path.join(out_dir, "char_log.txt")
-    if not args.skip_characterization:
+    # A Tidy3D stop before any evaluation (dry run, estimate, cloud not
+    # allowed, ...) found nothing new: no characterization of old results.
+    # (With optical: tidy3d the best cell is characterized in COMSOL, i.e.
+    # its optics are confirmed with the other engine.)
+    if stopped is not None and n_eval == 0 and not args.skip_characterization:
+        print("(Characterization skipped: the loop stopped before any evaluation)")
+    elif not args.skip_characterization:
         print(f"\n  [char] Launching characterize_best.py in a fresh process...")
         print(f"         Monitor: tail -f {char_log}")
         cmd = [sys.executable, _CHAR_SCRIPT,

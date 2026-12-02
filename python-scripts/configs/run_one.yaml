@@ -8,7 +8,7 @@
 # (a, w, hx, hy, t) via src/geometry.py:u_to_geometry -- see configs/bounds.yaml
 # for the physical ranges. A legacy 4-value form (ua uw uhx uhy) is also accepted
 # and pins thickness t to its minimum (t = t_min).
-u: [0.5, 0.6, 0.5, 0.6, 0.5]
+u: [0.23, 0.75, 0.062, 0.21, 1.0]   # normalized design variables (ua, uw, uhx, uhy, ut)
 
 optical: tidy3d       # optical backend: surrogate | mpb | comsol | tidy3d
 mech: comsol     # mechanical backend: comsol | surrogate_stub
@@ -24,6 +24,19 @@ mech: comsol     # mechanical backend: comsol | surrogate_stub
 #          omc_unitcell_rib_wedge.mph (rib; build_omc_unitcell_rib('wedge')).
 #          optical: comsol | tidy3d only.
 xsect: rect
+
+# ---- Tidy3D engine (src/optical_tidy3d.py), read only when optical: tidy3d ----
+# Tidy3D runs on the Flexcompute CLOUD and CHARGES FlexCredits. Nothing is
+# uploaded unless allow_cloud is true AND max_credits is set. See
+# configs/run_one_tidy3d.yaml for every option.
+tidy3d:
+  allow_cloud: true       # true = simulations may be uploaded and charged
+  mode: run               # run | dry_run (local build, no upload) | estimate (price only, free)
+  max_credits: 0.3        # FlexCredit budget of this process; a batch that does not fit is not started
+  k_mode: x_only          # x_only: 1 simulation at X | sweep: n_k simulations
+  results_dir: results/tidy3d   # downloads: <results_dir>/hole/<record id>/
+  folder_name: omc_unitcell     # task folder in the Tidy3D web interface
+  reuse_results: true     # a cell already downloaded is re-analyzed, not paid again
 
 # Suppress per-stage progress printed to stderr (feasibility/optical/mechanical/
 # score). stdout stays pure JSON regardless.

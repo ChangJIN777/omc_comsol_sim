@@ -1079,17 +1079,109 @@ def test_rib_loop_saves_everything_and_stops():
 
 
 def test_hole_comsol_loop_refuses_another_optical_engine():
+    """The hole loop takes optical: comsol | tidy3d. Another engine, and a
+    `tidy3d:` section with an unknown key, stop with exit 2 before COMSOL."""
     import subprocess
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "cfg.yaml")
-        with open(path, "w") as fh:
-            fh.write("optical: tidy3d\n")
-        proc = subprocess.run(
-            [sys.executable, os.path.join(_HERE, "..", "scripts",
-                                          "run_opt_comsol.py"), "--config", path],
-            capture_output=True, text=True)
-    assert proc.returncode == 2 and "not available" in proc.stdout, (
-        proc.returncode, proc.stdout[-300:], proc.stderr[-300:])
+    import yaml
+    script = os.path.join(_HERE, "..", "scripts", "run_opt_comsol.py")
+    with open(os.path.join(_HERE, "..", "configs", "run_opt_comsol.yaml")) as fh:
+        base = yaml.safe_load(fh)
+    cases = (({"optical": "mpb"}, "not available"),
+             (dict(base, optical="tidy3d",
+                   tidy3d={"allow_cloud": True, "max_credit": 1.0}),
+              "unknown key"))
+    for cfg, expect in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cfg.yaml")
+            with open(path, "w") as fh:
+                yaml.safe_dump(cfg, fh)
+            proc = subprocess.run([sys.executable, script, "--config", path],
+                                  capture_output=True, text=True)
+        assert proc.returncode == 2 and expect in proc.stdout, (
+            cfg.get("optical"), proc.returncode, proc.stdout[-300:],
+            proc.stderr[-300:])
+
+
+def test_hole_comsol_loop_tidy3d_ids_and_stop():
+    """evaluate(optical="tidy3d"): optics first, its own id, Tidy3D record
+    fields; a Tidy3DNotRun propagates before any COMSOL call."""
+    import matplotlib
+    matplotlib.use("Agg")
+    sys.path.insert(0, os.path.join(_HERE, "..", "scripts"))
+    import run_opt_comsol as loop
+    import optical_tidy3d as ot
+    from bandgap import Gap
+    from geometry import Geometry
+
+    g = Geometry(a=515e-9, w=750e-9, t=300e-9, hx=106e-9, hy=247.5e-9)
+    tag = ot.id_settings({}, "hole", n_k_default=7, xsect="rect")
+    p = g.as_dict()
+    assert loop._make_id(p, "rect", 2.386, tag) != loop._make_id(p, "rect", 2.386)
+
+    class FakeModel:
+        def __init__(self):
+            self.calls = []
+
+        def parameter(self, name, val):
+            self.calls.append(name)
+
+    orig = (ot.run_optical_tidy3d, loop._mech_sweep)
+    seen = {}
+
+    def fake_t3d(g_, **kw):
+        seen.update(kw)
+        gp = Gap(f_lower=170e12, f_upper=215e12, f_center=192.5e12,
+                 gap_size=45e12, normalized_gap=45e12 / 192.5e12,
+                 lower_band=0, found=True)
+        return dict(gap=gp, k_frac=np.array([1.0]),
+                    freqs_hz=np.array([[170e12, 215e12]]),
+                    record=dict(optical_tidy3d_detail=dict(engine="tidy3d"),
+                                _k_o=[1.0], _freqs_o=[[170e12, 215e12]]))
+
+    def fake_mech(model, g_, study, n_k, n_bands, compute_fy=True):
+        k = np.linspace(0, 1, 3)
+        f = np.column_stack([5e9 + 0 * k, 9e9 + 0 * k])
+        return k, f, np.ones_like(f)
+
+    def refuse(g_, **kw):
+        raise ot.Tidy3DNotRun("cloud_not_allowed", "no cloud", {})
+
+    try:
+        ot.run_optical_tidy3d, loop._mech_sweep = fake_t3d, fake_mech
+        rec = loop.evaluate(FakeModel(), [0.5] * 5, g, n_k=7, n_bands_mech=8,
+                            n_bands_opt=6, study_mech="mech sym",
+                            study_opt="opt TE", xsect="rect", optical="tidy3d",
+                            tidy3d_options={}, tidy3d_tag=tag, index=2.386)
+        assert rec["id"] == loop._make_id(p, "rect", 2.386, tag)
+        assert rec["optical_engine"] == rec["optical_backend"] == "tidy3d"
+        assert rec["status"] == "success" and rec["G_o"] > 0.2
+        assert rec["optical_tidy3d_detail"]["engine"] == "tidy3d"
+        assert seen["eval_id"] == rec["id"] and seen["celltype"] == "hole"
+
+        ot.run_optical_tidy3d = refuse
+        model = FakeModel()
+        try:
+            loop.evaluate(model, [0.5] * 5, g, n_k=7, n_bands_mech=8,
+                          n_bands_opt=6, study_mech="mech sym",
+                          study_opt="opt TE", xsect="rect", optical="tidy3d",
+                          tidy3d_options={}, tidy3d_tag=tag)
+            raise AssertionError("Tidy3DNotRun was swallowed")
+        except ot.Tidy3DNotRun as err:
+            assert err.tidy3d_stop == "cloud_not_allowed"
+        assert model.calls == []        # COMSOL never touched
+    finally:
+        ot.run_optical_tidy3d, loop._mech_sweep = orig
+
+    # warm start: only records of the same optics engine seed the optimizer
+    prior = [dict(params=p, status="success", G_o=0.3, G_m=0.2,
+                  optical_center_frequency=193e12, optical_engine=e)
+             for e in ("comsol", None, "tidy3d")]
+    from geometry import load_bounds
+    for engine, n in (("comsol", 2), ("tidy3d", 1)):
+        opt = loop.make_optimizer(2, prior_results=prior, bounds=load_bounds(),
+                                  optical_engine=engine)
+        if opt[0] == "optuna":
+            assert len(opt[1].trials) == n, (engine, len(opt[1].trials))
 
 
 # ---- the real tidy3d package (only where it is installed), strictly offline ------

@@ -38,6 +38,42 @@ n_bands_opt: 6
 # warm start would otherwise mix results of different cells.
 # xsect: wedge
 
+# ── Optics engine ─────────────────────────────────────────────────────────────
+# optical: comsol (default; the `tidy3d:` section below is then ignored) | tidy3d.
+#   tidy3d  optical gap from Tidy3D FDTD on the Flexcompute CLOUD (COSTS
+#           FlexCredits); mechanics stays in COMSOL. Optics runs before
+#           mechanics, and if Tidy3D refuses to run a candidate (cloud not
+#           allowed, dry_run, estimate, budget used up) that record is saved
+#           with status "optical_not_run" and the loop stops.
+# Record ids include the engine, so Tidy3D results never replace COMSOL ones,
+# and only prior results of the same engine seed the optimizer. Use a new
+# out_json / progress_file / out_fig for a Tidy3D campaign anyway: the
+# progress plot and "overall best" would otherwise mix the two engines.
+# The end-of-run characterization re-solves the best cell in COMSOL, i.e.
+# confirms a Tidy3D finalist with the other engine.
+optical: comsol
+
+# Read only when optical: tidy3d (src/optical_tidy3d.py). Nothing is uploaded
+# unless allow_cloud is true AND max_credits is set; an unknown key is an error.
+# All options: configs/run_one_tidy3d.yaml.
+tidy3d:
+  allow_cloud: true       # true = simulations may be uploaded and charged
+  mode: run               # run      submit, download, score
+                          # dry_run  build + validate locally, no upload (free)
+                          # estimate upload drafts, price them, delete them (free)
+  max_credits: 1.0        # FlexCredit budget of this whole loop; a cell whose
+                          # estimate does not fit is not started (loop stops).
+                          # One hole cell, x_only: ~0.025 credits so far.
+  # max_credits_total: 20.0  # optional budget over ALL runs (credit_ledger.jsonl)
+  k_mode: x_only          # x_only  1 simulation per cell: the gap at X
+                          # sweep   n_k simulations, k*a/pi = 0.5 .. 1, gap
+                          #         tracked over k as in the COMSOL sweep (n_k x cost)
+  # n_k: 7                # k points of a sweep (default: n_k above)
+  results_dir: results/tidy3d   # downloads: <results_dir>/hole/<record id>/
+  folder_name: omc_unitcell     # task folder in the Tidy3D web interface
+  reuse_results: true     # a cell already downloaded is re-analyzed, not paid again
+  keep_hdf5: best         # all | best (only the best cell keeps its .hdf5) | none
+
 # ── COMSOL studies (must exist in the .mph template) ──────────────────────────
 study_mech: "mech sym"
 study_opt: "opt TE"
