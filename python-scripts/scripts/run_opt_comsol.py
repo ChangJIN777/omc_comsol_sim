@@ -429,13 +429,27 @@ class HaltonSampler:
         pass
 
 
+FIXED_T_TOL = 0.5e-9    # prior records within this of fixed_t seed a fixed-t run
+
+
+def _search_dims(fixed_t=None):
+    """Indices of u the optimizer searches: all 5, or a, w, hx, hy when the
+    thickness is held at fixed_t (u[4] is then set by the caller)."""
+    return range(4) if fixed_t is not None else range(5)
+
+
 def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                    require_opt=True, require_mech=True,
                    g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH,
-                   optical_engine="comsol"):
+                   optical_engine="comsol", fixed_t=None):
     """optical_engine: only prior records solved with this optics engine seed
     the model (records without the field are COMSOL ones); COMSOL and Tidy3D
-    gaps of the same cell differ, so mixing them would confuse TPE."""
+    gaps of the same cell differ, so mixing them would confuse TPE.
+
+    fixed_t [m]: the thickness is not searched; Optuna's space is u0..u3
+    (a, w, hx, hy) and only prior records with t within FIXED_T_TOL of
+    fixed_t seed it (others would be read as if they were at fixed_t)."""
+    dims = _search_dims(fixed_t)
     try:
         import optuna
         from geometry import phys_to_u
@@ -447,15 +461,21 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
         # that Optuna seeds correctly regardless of any bounds changes.
         if prior_results:
             dists = {f"u{i}": optuna.distributions.FloatDistribution(0, 1)
-                     for i in range(5)}
+                     for i in dims}
             n_added = 0
             n_other_engine = 0
+            n_other_t = 0
             for r in prior_results:
                 params = r.get("params")
                 if params is None or r.get("status") not in ("success", None):
                     continue
                 if (r.get("optical_engine") or "comsol") != optical_engine:
                     n_other_engine += 1
+                    continue
+                if fixed_t is not None and (
+                        params.get("t") is None
+                        or abs(float(params["t"]) - fixed_t) > FIXED_T_TOL):
+                    n_other_t += 1
                     continue
                 # Derive u from physical params with current bounds — no migration needed
                 u = phys_to_u(params, bounds)
@@ -479,7 +499,7 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                                   require_opt=require_opt,
                                   require_mech=require_mech, g_min_opt=g_min_opt,
                                   g_min_mech=g_min_mech)
-                trial_params = {f"u{i}": float(u[i]) for i in range(5)}
+                trial_params = {f"u{i}": float(u[i]) for i in dims}
                 trial = optuna.trial.create_trial(params=trial_params,
                                                   distributions=dists,
                                                   value=float(sc))
@@ -487,24 +507,31 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                 n_added += 1
             print(f"  [Optuna] seeded with {n_added} prior results (re-scored, u from physics)"
                   + (f"; {n_other_engine} prior result(s) of another optics engine "
-                     f"not used" if n_other_engine else ""))
+                     f"not used" if n_other_engine else "")
+                  + (f"; {n_other_t} prior result(s) at another thickness not used"
+                     if n_other_t else ""))
         return ("optuna", study)
     except ImportError:
         return ("halton", HaltonSampler(seed=seed))
 
 
-def opt_ask(optimizer):
+def opt_ask(optimizer, u4_fixed=None):
+    """Next u (5 values). u4_fixed: u[4] of a fixed thickness (fixed_t); the
+    optimizer then proposes u0..u3 only and u[4] is set to it."""
     kind, obj = optimizer
     if kind == "optuna":
         import optuna
+        dims = range(4) if u4_fixed is not None else range(5)
         trial = obj.ask(
             {f"u{i}": optuna.distributions.FloatDistribution(0, 1)
-             for i in range(5)})
-        u = [trial.params[f"u{i}"] for i in range(5)]
+             for i in dims})
+        u = [trial.params[f"u{i}"] for i in dims]
+        if u4_fixed is not None:
+            u.append(float(u4_fixed))
         return u, trial
     else:
         u = obj.ask()           # Halton: 4-D; pad with 0.5 (t=mid-range)
-        return u + [0.5], None
+        return u + [0.5 if u4_fixed is None else float(u4_fixed)], None
 
 
 def opt_tell(optimizer, u, score, trial=None):
@@ -2520,6 +2547,26 @@ def main():
               f"allow_cloud={t3d.allow_cloud}  max_credits={t3d.max_credits}  "
               f"k_mode={k_mode}" + (f" n_k={n_k_t3d}" if n_k_t3d else "")
               + f"  keep_hdf5={t3d.keep_hdf5}  |  mechanics: COMSOL")
+    bounds = load_bounds()
+    # fixed_t [m]: hold the beam thickness instead of searching it. The
+    # optimizer then searches a, w, hx, hy; records keep a 5-D u (u[4] = the
+    # value that maps to fixed_t) and params.t = fixed_t exactly.
+    fixed_t, u4_fixed = cfg.get("fixed_t"), None
+    if fixed_t is not None:
+        tb = bounds["variables"]["t"]
+        try:
+            fixed_t = float(fixed_t)
+        except (TypeError, ValueError):
+            print(f"[FAIL] fixed_t must be a number in meters, got {fixed_t!r}")
+            sys.exit(2)
+        if not tb["min"] <= fixed_t <= tb["max"]:
+            print(f"[FAIL] fixed_t {fixed_t*1e9:.1f} nm is outside configs/bounds.yaml "
+                  f"t = {tb['min']*1e9:.0f}..{tb['max']*1e9:.0f} nm")
+            sys.exit(2)
+        u4_fixed = ((fixed_t - tb["min"]) / (tb["max"] - tb["min"])
+                    if tb["max"] > tb["min"] else 0.0)
+        print(f"Thickness FIXED at t = {fixed_t*1e9:.1f} nm (u4 = {u4_fixed:.4f}); "
+              "searching a, w, hx, hy")
     try:
         template = template_path("hole", xsect, must_exist=True)
     except FileNotFoundError as err:
@@ -2529,7 +2576,6 @@ def main():
           f"diamond index: {index}  |  optical modes: "
           + ("thickness-even only" if z_mirror_symmetric(xsect) else "all"))
 
-    bounds = load_bounds()
     model  = get_model(template)
     avail  = set(model.studies())
     print(f"Available studies: {sorted(avail)}")
@@ -2555,7 +2601,7 @@ def main():
     optimizer = make_optimizer(args.n_init, prior_results=prior, bounds=bounds,
                                require_opt=require_opt, require_mech=require_mech,
                                g_min_opt=args.g_min_opt, g_min_mech=args.g_min_mech,
-                               optical_engine=optical)
+                               optical_engine=optical, fixed_t=fixed_t)
     print(f"Optimizer: {optimizer[0]}  |  n_init={args.n_init}  "
           f"n_iter={args.n_iter}  n_k={args.n_k}  compute_fy={compute_fy}")
     print(f"Scoring: require_opt={require_opt} (g_min={args.g_min_opt})  "
@@ -2593,13 +2639,16 @@ def main():
         if (args.explore_every > 0 and it > 0 and it % args.explore_every == 0
                 and optimizer[0] == "optuna"):
             explore_rng = np.random.default_rng(it * 997 + 13)
-            random_params = {f"u{i}": float(explore_rng.random()) for i in range(5)}
+            random_params = {f"u{i}": float(explore_rng.random())
+                             for i in _search_dims(fixed_t)}
             optimizer[1].enqueue_trial(random_params)
             print(f"[{it:3d}] EXPLORE: enqueued random point "
                   f"(every {args.explore_every} iters)")
 
-        u, trial = opt_ask(optimizer)
+        u, trial = opt_ask(optimizer, u4_fixed)
         g = u_to_geometry(u, bounds)
+        if fixed_t is not None:
+            g.t = fixed_t       # exact value, no round-off through u[4]
         ok, reasons = check_feasibility(g, bounds, xsect if xsect_given else None)
 
         if not ok:
@@ -2613,6 +2662,8 @@ def main():
                        mechanical_center_frequency=0.0,
                        params=g.as_dict())
             opt_tell(optimizer, u, -10.0, trial)
+            if fixed_t is not None:
+                rec["fixed_t"] = fixed_t
             save_result(rec)
             results.append(rec)
             print(f"[{it:3d}] INFEASIBLE  {reasons}")
@@ -2654,6 +2705,8 @@ def main():
                 # is not told.
                 from optical_tidy3d import not_run_record
                 rec = not_run_record(rec, e)
+                if fixed_t is not None:
+                    rec["fixed_t"] = fixed_t
                 save_result(rec)
                 results.append(rec)
                 _save_json(results, args.out_json)
@@ -2664,6 +2717,8 @@ def main():
 
         sc = rec["score"]
         opt_tell(optimizer, u, sc, trial)
+        if fixed_t is not None:
+            rec["fixed_t"] = fixed_t
         save_result(rec)
         results.append(rec)
         n_eval += 1

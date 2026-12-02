@@ -79,6 +79,14 @@ for it in range(n_iter):
 characterize_best.py (fresh subprocess)    # unless skip_characterization
 ```
 
+**Fixed thickness.** Set `fixed_t` (meters, within `bounds.yaml`'s `t` range)
+to hold `t` instead of searching it. The optimizer then searches `a, w, hx, hy`
+only (Optuna space `u0..u3`); `u[4]` is pinned to the value that maps to
+`fixed_t`, and `params.t` is set to `fixed_t` exactly. Records keep a 5-D `u`
+and gain a `fixed_t` field. Only prior results with `t` within 0.5 nm of
+`fixed_t` seed the warm start, so use a new `out_json` per thickness. A
+`fixed_t` outside the bounds exits with code 2 before COMSOL starts.
+
 **`n_init` is a subset of `n_iter`, not additive.** With `n_iter: 30`,
 `n_init: 8` you get **30** total recorded evaluations, the first ~8 being
 random/Halton startup asks before TPE's model takes over. (This differs from
@@ -197,6 +205,7 @@ function (`min`-based, weights from `targets.yaml`, no light-cone term).
 |---|---|---|
 | `n_init` | `6` | Random/Halton startup trials before TPE engages (subset of `n_iter`). |
 | `n_iter` | `14` | **Total** iterations, including the init trials. |
+| `fixed_t` | `null` | Hold the thickness at this value [m] and search `a, w, hx, hy` only. `null` = search `t` too. |
 | `n_k` | `7` | k-points for the optical zone-edge sweep and the mechanical sweep. |
 | `n_bands_mech` | `8` | Mechanical bands per k-point. |
 | `n_bands_opt` | `6` | Optical bands per k-point (COMSOL optics). |
@@ -303,7 +312,11 @@ means different things under each script** — don't compare across them.
 - **Bounds changes shift `u`.** The warm start recomputes `u` from physical
   params, so resuming is safe, but a stored `u` means a different cell after
   `configs/bounds.yaml` changes. The thinness/narrowness reward uses hardcoded
-  `T_*_BOUND` / `W_*_BOUND` constants, not the YAML.
+  `T_*_BOUND` / `W_*_BOUND` constants, not the YAML. With `fixed_t` the
+  thinness reward is a constant offset, so optical-only scores are not
+  comparable with runs where `t` varied.
+- **Halton fallback (no Optuna)** samples `a, w, hx, hy` only and has always
+  held `t` at mid-range (`u[4] = 0.5`), or at `fixed_t` when set.
 - **Engines differ.** COMSOL and Tidy3D gaps of the same cell are not equal
   (wedge: an FDTD run only sees the modes its dipoles excite). Confirm Tidy3D
   finalists in COMSOL — the end-of-run characterization does this for the best.

@@ -9,8 +9,18 @@
 # Mechanical target: breathing (fy > 0.5) gap >= 20%, center in 5-10 GHz
 
 # ── Iteration budget ──────────────────────────────────────────────────────────
-n_init: 6                # space-filling / Halton trials before TPE kicks in
-n_iter: 14               # total iterations (including n_init)
+n_init: 12                # space-filling / Halton trials before TPE kicks in
+n_iter: 60               # total iterations (including n_init)
+
+# ── Design variables ──────────────────────────────────────────────────────────
+# fixed_t: hold the beam thickness t [m] instead of optimizing it (null = search
+# t too). Must lie within configs/bounds.yaml t.min..t.max. The optimizer then
+# searches a, w, hx, hy only; records still store params.t (= fixed_t), a 5-D u
+# and a `fixed_t` field. Only prior results within 0.5 nm of fixed_t seed the
+# warm start, so use a new out_json / progress_file / out_fig per thickness.
+# In optical-only mode (require_mech: false) the thinness reward becomes a
+# constant offset, so scores are not comparable with runs where t varied.
+fixed_t: 0.30e-6            # e.g. 0.30e-6
 
 # ── Band-structure sweep resolution ───────────────────────────────────────────
 # k-points for the optical zone-edge sweep (k in [0.5,1.0]*pi/a) and the full
@@ -36,7 +46,7 @@ n_bands_opt: 6
 # The record id depends on xsect and on the diamond index (configs/
 # materials.yaml, now 2.386), so use a new out_json when either changes: the
 # warm start would otherwise mix results of different cells.
-# xsect: wedge
+xsect: rect
 
 # ── Optics engine ─────────────────────────────────────────────────────────────
 # optical: comsol (default; the `tidy3d:` section below is then ignored) | tidy3d.
@@ -51,7 +61,7 @@ n_bands_opt: 6
 # progress plot and "overall best" would otherwise mix the two engines.
 # The end-of-run characterization re-solves the best cell in COMSOL, i.e.
 # confirms a Tidy3D finalist with the other engine.
-optical: comsol
+optical: tidy3d       # optical backend: surrogate | mpb | comsol | tidy3d
 
 # Read only when optical: tidy3d (src/optical_tidy3d.py). Nothing is uploaded
 # unless allow_cloud is true AND max_credits is set; an unknown key is an error.
@@ -61,10 +71,10 @@ tidy3d:
   mode: run               # run      submit, download, score
                           # dry_run  build + validate locally, no upload (free)
                           # estimate upload drafts, price them, delete them (free)
-  max_credits: 1.0        # FlexCredit budget of this whole loop; a cell whose
+  max_credits: 3.0        # FlexCredit budget of this whole loop; a cell whose
                           # estimate does not fit is not started (loop stops).
                           # One hole cell, x_only: ~0.025 credits so far.
-  # max_credits_total: 20.0  # optional budget over ALL runs (credit_ledger.jsonl)
+  max_credits_total: 25.0  # optional budget over ALL runs (credit_ledger.jsonl)
   k_mode: x_only          # x_only  1 simulation per cell: the gap at X
                           # sweep   n_k simulations, k*a/pi = 0.5 .. 1, gap
                           #         tracked over k as in the COMSOL sweep (n_k x cost)
@@ -84,17 +94,17 @@ study_opt: "opt TE"
 compute_fy: true
 
 # ── Output paths ──────────────────────────────────────────────────────────────
-out_fig: "results/figures/opt_progress_iso.png"
-out_json: "results/opt_results_t5d_iso.json"
+out_fig: "results/figures/opt_progress_rect.png"
+out_json: "results/opt_results_t5d_rect.json"
 # Human-readable status file updated after each iteration.
-# Monitor live with:  tail -f results/progress_iso.txt
-progress_file: "results/progress_iso.txt"
+# Monitor live with:  tail -f results/progress_rect.txt
+progress_file: "results/progress_rect.txt"
 
 # ── Exploration / resume behavior ─────────────────────────────────────────────
 # Force a random exploration sample every N iterations (0 = off). Prevents TPE
 # from getting stuck in a local optimum. Example: explore_every: 8 gives ~12%
 # random samples in a 60-iteration run.
-explore_every: 0
+explore_every: 8
 
 # resume is a legacy no-op: prior results are always loaded automatically if
 # out_json exists. Kept as a key for backward-compat clarity only.
@@ -120,6 +130,6 @@ require_mech: true
 require_opt: true
 
 # Minimum acceptable optical gap for scoring. Ignored if require_opt is false.
-g_min_opt: 0.15
+g_min_opt: 0.1
 # Minimum acceptable mechanical gap for scoring. Ignored if require_mech is false.
 g_min_mech: 0.20

@@ -749,6 +749,63 @@ def test_hole_scoring_is_unchanged_by_the_rib_score_change():
     assert optical_gap_tracked(np.array([[170e12, 215e12]])).found
 
 
+def test_hole_loop_fixed_t():
+    """run_opt_comsol fixed_t: the optimizer searches a, w, hx, hy only, u[4]
+    is pinned, only same-thickness priors seed it, and a fixed_t outside the
+    bounds stops the run before COMSOL starts."""
+    import subprocess
+    import yaml
+    from geometry import load_bounds
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import matplotlib
+    matplotlib.use("Agg")
+    import run_opt_comsol as hole
+
+    bounds = load_bounds()
+    tb = bounds["variables"]["t"]
+    fixed_t = 0.5 * (tb["min"] + tb["max"])
+    u4 = (fixed_t - tb["min"]) / (tb["max"] - tb["min"])
+    assert list(hole._search_dims(fixed_t)) == [0, 1, 2, 3]
+    assert list(hole._search_dims(None)) == [0, 1, 2, 3, 4]
+
+    # Halton fallback: u[4] is the fixed value (0.5 = mid-range without it)
+    halton = ("halton", hole.HaltonSampler(seed=0))
+    u, _ = hole.opt_ask(halton, u4)
+    assert len(u) == 5 and u[4] == u4
+    assert abs(u_to_geometry(u, bounds).t - fixed_t) < 1e-15
+    assert hole.opt_ask(halton)[0][4] == 0.5
+
+    p = dict(a=600e-9, w=700e-9, hx=150e-9, hy=200e-9)
+    prior = [dict(params=dict(p, t=t), status="success", G_o=0.3, G_m=0.2,
+                  optical_center_frequency=193e12)
+             for t in (fixed_t, fixed_t + 0.3e-9, fixed_t + 20e-9)]
+    opt = hole.make_optimizer(2, prior_results=prior, bounds=bounds,
+                              fixed_t=fixed_t)
+    if opt[0] == "optuna":              # Optuna installed: 4-D space, 2 seeds
+        assert len(opt[1].trials) == 2
+        assert all(set(t.params) == {"u0", "u1", "u2", "u3"}
+                   for t in opt[1].trials)
+        u, trial = hole.opt_ask(opt, u4)
+        assert len(u) == 5 and u[4] == u4 and set(trial.params) == {
+            "u0", "u1", "u2", "u3"}
+        hole.opt_tell(opt, u, 0.1, trial)
+
+    script = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                          "run_opt_comsol.py")
+    with open(os.path.join(os.path.dirname(__file__), "..", "configs",
+                           "run_opt_comsol.yaml")) as fh:
+        cfg = yaml.safe_load(fh)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cfg.yaml")
+        with open(path, "w") as fh:
+            yaml.safe_dump(dict(cfg, optical="comsol",
+                                fixed_t=tb["max"] + 50e-9), fh)
+        proc = subprocess.run([sys.executable, script, "--config", path],
+                              capture_output=True, text=True)
+    assert proc.returncode == 2 and "outside" in proc.stdout, (
+        proc.returncode, proc.stdout[-300:], proc.stderr[-300:])
+
+
 if __name__ == "__main__":
     test_geometry_mapping_and_bounds()
     test_feasibility_rejects_oversized_hole()
@@ -772,4 +829,5 @@ if __name__ == "__main__":
     test_deprecated_rib_options_warn_and_are_ignored()
     test_score_version_keeps_ids_and_warm_starts_apart()
     test_hole_scoring_is_unchanged_by_the_rib_score_change()
+    test_hole_loop_fixed_t()
     print("all tests passed")
