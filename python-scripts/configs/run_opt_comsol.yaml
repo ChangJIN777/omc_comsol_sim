@@ -9,8 +9,8 @@
 # Mechanical target: breathing (fy > 0.5) gap >= 20%, center in 5-10 GHz
 
 # ── Iteration budget ──────────────────────────────────────────────────────────
-n_init: 12                # space-filling / Halton trials before TPE kicks in
-n_iter: 60               # total iterations (including n_init)
+n_init: 20                # space-filling / Halton trials before TPE kicks in
+n_iter: 100               # total iterations (including n_init)
 
 # ── Design variables ──────────────────────────────────────────────────────────
 # fixed_t: hold the beam thickness t [m] instead of optimizing it (null = search
@@ -20,7 +20,7 @@ n_iter: 60               # total iterations (including n_init)
 # warm start, so use a new out_json / progress_file / out_fig per thickness.
 # In optical-only mode (require_mech: false) the thinness reward becomes a
 # constant offset, so scores are not comparable with runs where t varied.
-fixed_t: 0.30e-6            # e.g. 0.30e-6
+fixed_t: null            # e.g. 0.30e-6
 
 # ── Band-structure sweep resolution ───────────────────────────────────────────
 # k-points for the optical zone-edge sweep (k in [0.5,1.0]*pi/a) and the full
@@ -94,11 +94,11 @@ study_opt: "opt TE"
 compute_fy: true
 
 # ── Output paths ──────────────────────────────────────────────────────────────
-out_fig: "results/figures/opt_progress_rect.png"
-out_json: "results/opt_results_t5d_rect.json"
+out_fig: "results/figures/opt_progress_rect_v3.png"
+out_json: "results/opt_results_t5d_rect_v3.json"
 # Human-readable status file updated after each iteration.
-# Monitor live with:  tail -f results/progress_rect.txt
-progress_file: "results/progress_rect.txt"
+# Monitor live with:  tail -f results/progress_rect_v3.txt
+progress_file: "results/progress_rect_v3.txt"
 
 # ── Exploration / resume behavior ─────────────────────────────────────────────
 # Force a random exploration sample every N iterations (0 = off). Prevents TPE
@@ -132,4 +132,27 @@ require_opt: true
 # Minimum acceptable optical gap for scoring. Ignored if require_opt is false.
 g_min_opt: 0.1
 # Minimum acceptable mechanical gap for scoring. Ignored if require_mech is false.
+# Only used when g_min_mech_GHz is null (ratio scoring).
 g_min_mech: 0.20
+# Mechanical gap scored as its WIDTH in GHz (score version 4):
+#   + df_m[GHz] - max(0, g_min_mech_GHz - df_m)^2 / g_min_mech_GHz
+# df_m = upper - lower gap edge = G_m * f_m. Weight 1 per GHz: a 1.5 GHz gap
+# adds 1.5, versus ~0.2 for the optical gap G_o. No gap costs g_min_mech_GHz.
+# 1.6 GHz = 20 % of 8 GHz. null = the old ratio term (G_m with g_min_mech).
+g_min_mech_GHz: 1.6
+# Mechanical window penalty (the rib's): when there is a mechanical gap,
+#   lambda_mech_window * (max(0, (5 GHz - f_m)/5 GHz)^2 + max(0, (f_m - 10 GHz)/10 GHz)^2)
+# 0 inside 5-10 GHz. 2000: 10.5 GHz costs 5, 11 GHz 20, 4.5 GHz 20.
+# 0 = off. null = the default 2000.
+lambda_mech_window: 2000.0
+
+# Optical gap-centre (detuning) penalty: the rib cell's flat top only
+# (score version 5 of this loop; no tail):
+#   lambda_optical_freq * r / (1 + r),  r = (|f_o - f_1550| / f_tol)^8
+# ~0 within ~+/- f_tol/2 of 1550 nm (193.4 THz), half its height at f_tol, the
+# full height beyond ~1.5 f_tol (2 THz = about +/- 16 nm). At 2000 a gap
+# centred more than ~25 nm off costs ~2000 (an infeasible cell: -10), i.e. a
+# hard window, flat outside it. The fundamental gap counts wherever it is
+# centred (no +/- 30 % window). null = the defaults (2000, 2.0).
+lambda_optical_freq: 2000.0    # height of the flat top [score units; G_o ~0.1-0.3, 1 GHz of mech gap = 1]
+optical_freq_tol_THz: 2.0      # half-width of the flat top [THz] (~1534-1566 nm at half height; the rib uses 5)

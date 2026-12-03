@@ -94,7 +94,12 @@ random/Halton startup asks before TPE's model takes over. (This differs from
 
 **All trials are recorded** — startup asks, TPE asks, and infeasible/failed
 candidates alike. Infeasible candidates get `status="infeasible"`,
-`score=-10.0`; caught solver exceptions get `status="failed"`, `score=-5.0`.
+`score=-10000` (`INFEASIBLE_SCORE`); caught solver exceptions get
+`status="failed"`, `score=-9500` (`FAILED_SCORE`). Since score version 6
+(2026-12-02) both rank below every real cell, whose score is floored at
+`REAL_SCORE_FLOOR = -9000`. With the old sentinels (-10, -5) an off-target
+real cell (about -2000 under the flat top) ranked below an unbuildable one,
+and TPE steered into the infeasible region (v3 run: 95 of 98 infeasible).
 
 **Resume / warm-start.** On startup, prior results in `out_json` are replayed
 into the optimizer: `u` is recomputed from the stored physical params with the
@@ -169,29 +174,67 @@ The optimizer **maximizes** `score_result()` (higher = better). In the default
 co-optimized mode (both gaps required):
 
 ```
-score = G_o + G_m
+score = G_o + Δf_m[GHz]                                  # Δf_m = G_m · f_m (gap width)
         − 20.0 · max(0, g_min_opt  − G_o)²                 # optical gap shortfall
-        −  5.0 · max(0, g_min_mech − G_m)²                 # mechanical gap shortfall
-        −  9.0 · ((f_o_c − f_1550) / f_1550)²              # optical center off 1550 nm
+        − max(0, 1.6 − Δf_m)² / 1.6                        # mechanical gap shortfall [GHz]
+        − 2000 · r / (1 + r),  r = (|f_o_c − f_1550| / 2 THz)⁸   # optical center off 1550 nm (flat top)
         − 2000 · max(0, (f_o_c − c/2a) / (c/2a))²          # light-cone penalty
+        − 2000 · (max(0, (5 GHz − f_m)/5 GHz)² + max(0, (f_m − 10 GHz)/10 GHz)²)  # mech window
 ```
 
-- **Base** is the *sum* of the two normalized gaps (not `min`).
+- **Base** is the *sum* of the optical gap ratio `G_o` and the mechanical gap
+  **width in GHz** `Δf_m = G_m · f_m` (score version 4, since 2026-12-02), at
+  weight 1 per GHz. A 1.5 GHz mechanical gap adds 1.5, while `G_o` is about
+  0.2, so the mechanics dominates the score. The width also grows with the
+  gap's centre frequency, which the mechanical window penalty below keeps in
+  check.
 - **Gap shortfalls** are one-sided quadratics that only bite below the minimum
-  (`g_min_opt`, default 0.15; `g_min_mech`, default 0.20). Optical is weighted
-  4× heavier.
-- **Optical center penalty** is the squared fractional detuning from
-  `OPT_F_TARGET` = c / 1550 nm ≈ 193.4 THz.
+  (`g_min_opt`, default 0.15; `g_min_mech_GHz`, default 1.6 GHz = 20 % of
+  8 GHz). The mechanical one is `max(0, g − Δf_m)² / g`, so no gap costs `g`,
+  the same shape as the ratio version had (`5 = 1/0.20`).
+- **Ratio mode:** `g_min_mech_GHz: null` restores the old ratio term,
+  `G_m − 5 · max(0, g_min_mech − G_m)²` (score version 3). Records carry
+  `mechanical_gap_GHz` and `g_min_mech_GHz`.
+- **Optical center penalty** is the rib cell's flat-top detuning penalty
+  (`objective_rib.optical_terms`, score version 4), measured from
+  `OPT_F_TARGET` = c / 1550 nm ≈ 193.4 THz. Its half-width is 2 THz since
+  2026-12-02 (the rib uses 5 THz), and its height is 2000 (the rib uses 0.4):
+  about 0 within ±1 THz (±8 nm), 1000 at ±2 THz (1534–1566 nm), and the full
+  2000 beyond about ±3 THz (±25 nm). At that height it is effectively a hard
+  window: a gap centred outside it scores about −2000 (still above the
+  infeasible sentinel, −10000, since score version 6).
+  It is flat outside the window, so it gives no pull toward 1550 nm for a gap
+  far off. A tail for that (`4 · δ²`, version 3; then `cosh`) was tried and
+  removed (score version 5 has none). Set the height and half-width with
+  `lambda_optical_freq` and `optical_freq_tol_THz`; the old tail keys are
+  rejected.
+- **Which optical gap counts** (score version 2, since 2026-12-02): the
+  fundamental gap at the zone edge, *wherever it is centred*, in both engines
+  and in the characterization. Version 1 used `9 · δ²` and dropped a gap
+  centred more than ±30 % from 1550 nm, recording it as "no gap". Records carry
+  `score_version` (missing = 1; 2 = flat top, 3 = flat top + `δ²` tail,
+  5 = flat top only, GHz mechanical gap and window, 6 = as 5 with the
+  sentinels below every real score and real scores floored at −9000),
+  `lambda_optical_freq`, `optical_freq_tol_THz` and `pen_detune_o`.
+- **No gap** gets the shortfall penalty in full and no detuning penalty
+  (its centre is taken as 1550 nm, as in the rib loop).
 - **Light-cone penalty** discourages an optical gap sitting *above* the
   zone-edge light line `c/(2a)` (not a true guided-mode gap). Weight is large
   (2000) because it's quadratic in a small fractional excess. Applies whenever
   the optical gap is required.
-- **Mechanical frequency penalty is disabled** (`LAMBDA_MECH_F=0`).
+- **Mechanical window penalty** (on since 2026-12-02, the rib's form): when
+  there is a mechanical gap, 2000 × the squared fractional distance of its
+  centre outside 5–10 GHz (`MECH_F_MIN` / `MECH_F_MAX`). 10.5 GHz costs 5,
+  11 GHz 20, 4.5 GHz 20, so the window is close to a hard limit. There is no
+  penalty without a gap. `lambda_mech_window` sets the weight; 0 turns it off.
+  There is still no pull toward 8 GHz inside the window.
 - **Optical-only mode** (`require_mech: false`) drops `G_m` and its penalty and
   instead adds thinness + narrowness rewards (`0.2 · (500 nm − t)/350 nm` and
   `0.2 · (900 nm − w)/600 nm`, favoring smaller `t`/`w`). Mechanical data is
   still computed and recorded, just not optimized for.
-- Non-finite gaps return the sentinel `-5.0`.
+- Non-finite gaps return the sentinel `FAILED_SCORE` (−9500; −5 before
+  score version 6). Real scores are floored at `REAL_SCORE_FLOOR` (−9000),
+  since the light-cone and above-10 GHz window terms have no upper limit.
 
 Constants live at the top of the file and have been hand-tuned (dated comments).
 **Scores are not comparable to `run_loop.py`**, which uses a different scoring
@@ -225,7 +268,11 @@ function (`min`-based, weights from `targets.yaml`, no light-cone term).
 | `require_mech` | `true` | Include the mechanical gap in the score. `false` enables the thinness/narrowness rewards. |
 | `require_opt` | `true` | Symmetric to `require_mech`, for the optical gap. |
 | `g_min_opt` | `0.15` | Minimum optical gap for scoring. |
-| `g_min_mech` | `0.20` | Minimum mechanical gap for scoring. |
+| `g_min_mech` | `0.20` | Minimum mechanical gap ratio for scoring. Used only when `g_min_mech_GHz` is null. |
+| `g_min_mech_GHz` | `1.6` | Minimum mechanical gap **width** in GHz; the score uses the width (1 per GHz). An explicit `null` = the ratio `G_m` instead. |
+| `lambda_optical_freq` | `2000.0` | Height of the flat-top optical detuning penalty (the rib uses 0.4); at 2000 a hard ±25 nm window. `null` = default. |
+| `optical_freq_tol_THz` | `2.0` | Half-width of its flat top around 1550 nm, in THz (2 THz ≈ ±16 nm). `null` = default. |
+| `lambda_mech_window` | `2000.0` | Weight of the mechanical window penalty (gap centre outside 5–10 GHz). `0` = off. `null` = default. |
 
 ---
 
@@ -323,6 +370,13 @@ means different things under each script** — don't compare across them.
 - **Three separate scoring definitions** exist in the repo
   (`run_opt_comsol.py`, `src/objective.py`, `migrate_t_bounds.py`), each with
   its own constants. Keep this in mind when rescoring old records.
+- **Score-version-1 records are re-scored as stored.** On resume, the warm
+  start re-scores old records with the flat-top penalty, but their optical gap
+  was chosen with the ±30 % window: a cell whose gap fell outside it is still
+  stored as "no gap". The loop prints how many such seeds it used. For a clean
+  campaign, start new output files. Tidy3D cells already solved are re-scored
+  for free from their saved analysis (`reuse_results`), so re-running them
+  costs no credits.
 - **Text files are UTF-8.** The progress file, `char_log.txt`, JSON and the
   YAML config are opened with `encoding="utf-8"`, and the characterization
   subprocess runs with `PYTHONIOENCODING=utf-8`, because the dashboard glyphs
