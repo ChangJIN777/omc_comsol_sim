@@ -94,8 +94,8 @@ close all;
 % ratio hy/hx.  If the two are written out separately they silently drift
 % apart, and x0 then no longer corresponds to oblong_0 at all.  P.hx / P.hy
 % are assigned from these.
-hx_0 = 343e-9;      % nominal mirror hole height
-hy_0 = 617e-9;      % nominal mirror hole width
+hx_0 = 212e-9;      % nominal mirror hole height
+hy_0 = 495e-9;      % nominal mirror hole width
 
 % --- starting point (same as sweep centre) ---
 % hy ~ (1-maxdef)^(1+oblong), hx ~ (1-maxdef)^(1-oblong).
@@ -105,8 +105,8 @@ maxdef_0 = 0.16;
 defectAspectRatio_0 = (hy_0/hx_0) * (1-maxdef_0)^(2*oblong_0);  % hy/hx * (1-maxdef)^(2*oblong)
 
 % --- defectAspectRatio box constraints (dimensionless) ---
-OPT.defectAspectRatio_min = defectAspectRatio_0*0.5;
-OPT.defectAspectRatio_max = defectAspectRatio_0*1.5;
+OPT.defectAspectRatio_min = defectAspectRatio_0*0.1;
+OPT.defectAspectRatio_max = defectAspectRatio_0*2;
 
 % --- maxdef box constraints (dimensionless, 0–<1) ---
 % Fraction by which the mirror lattice constant is reduced at cavity centre.
@@ -117,7 +117,7 @@ OPT.defectAspectRatio_max = defectAspectRatio_0*1.5;
 % long way, because oblong = log(r)/(2*log(1-maxdef)) diverges as maxdef -> 0.
 % See the feasibility scan printed at startup.
 OPT.maxdef_min = 0.05;
-OPT.maxdef_max = maxdef_0*1.5;
+OPT.maxdef_max = 0.3;
 
 % --- target mechanical frequency (used for solver target) ---
 OPT.targetFreq = 7e9;  % Hz
@@ -187,7 +187,7 @@ OPT.useStore     = 1;
 % Set back to '' once SQLite is reachable everywhere this runs (a python.org
 % interpreter via pyenv, or a sqlite3 executable on the PATH).
 OPT.storeBackend = 'jsonl';
-OPT.runId    = 'oblongMaxdef_trial1';
+OPT.runId    = 'oblongMaxdef_semFit_dose460a0MN3w1_trial2';
 OPT.dbPath   = fullfile('.', 'test', '1D_OMC_hole', 'optim_runs.sqlite3');
 OPT.resume   = 1;
 
@@ -226,8 +226,8 @@ OPT.fitnessFcnRaw = @(ds) fitness_coopProduct(ds, OPT.targetLambda, OPT.lambdaTo
 % So resuming a study that already holds maxEvals points does nothing: to
 % extend it, raise maxEvals, exactly as resume() would.  Every point not
 % served from the store is a full COMSOL solve, so time one first.
-OPT.bo.maxEvals       = 60;
-OPT.bo.numSeedPoints  = 8;
+OPT.bo.maxEvals       = 80;
+OPT.bo.numSeedPoints  = 12;
 OPT.bo.acquisition    = 'expected-improvement-plus';
 % FALSE on purpose: adaptive meshing (P.mAdjMesh / P.oAdjMesh) makes a
 % repeated evaluation of the same geometry differ slightly.  Declaring the
@@ -245,15 +245,15 @@ P.anisoMat  = 1;
 P.rxtal     = 0;
 P.rxtalInFilename = 1;
 
-P.a   = 650e-9;     % nominal lattice constant (m)
-P.w   = 800e-9;     % beam width (m)
+P.a   = 515e-9;     % nominal lattice constant (m)
+P.w   = 750e-9;     % beam width (m)
 P.theta = 45;       % etch angle (degrees; no effect for isoFit/rect)
-P.th  = 250e-9;     % beam thickness (m)
+P.th  = 330e-9;     % beam thickness (m)
 P.hx  = hx_0;       % nominal mirror hole height (m) - set in TUNABLE KNOBS
 P.hy  = hy_0;       % nominal mirror hole width  (m) - set in TUNABLE KNOBS
 
 P.nholes    = 18;   % number of holes in half-beam
-P.ndef      = 8;    % number of holes in half-defect region
+P.ndef      = 6;    % number of holes in half-defect region
 P.maxdef    = maxdef_0;  % start value (22 %) — overwritten every evaluation
 P.oblong    = oblong_0;  % start value — overwritten every evaluation
 P.taperFunc = 'cubic';
