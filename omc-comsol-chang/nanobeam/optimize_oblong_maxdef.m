@@ -187,7 +187,7 @@ OPT.useStore     = 1;
 % Set back to '' once SQLite is reachable everywhere this runs (a python.org
 % interpreter via pyenv, or a sqlite3 executable on the PATH).
 OPT.storeBackend = 'jsonl';
-OPT.runId    = 'oblongMaxdef_semFit_dose460a0MN3w1_trial2';
+OPT.runId    = 'oblongMaxdef_semFit_dose460a0MN3w1_trial3_rxt45';
 OPT.dbPath   = fullfile('.', 'test', '1D_OMC_hole', 'optim_runs.sqlite3');
 OPT.resume   = 1;
 
@@ -242,7 +242,7 @@ P.xsect     = 'rect';     % beam cross sectional shape - 'tri' or 'rect' or 'iso
 P.beamMat   = 'diamond';
 P.celltype  = 'hole';
 P.anisoMat  = 1;
-P.rxtal     = 0;
+P.rxtal     = 45;
 P.rxtalInFilename = 1;
 
 P.a   = 515e-9;     % nominal lattice constant (m)
