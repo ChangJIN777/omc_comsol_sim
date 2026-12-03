@@ -75,24 +75,26 @@ geomname = geomnames{1};
 beam = model.geom(geomname);
 
 % get boundaries on beam, not overlapping with symmetry planes
-model.geom('beam').create('beamBndsAll','AdjacentSelection');
-model.geom('beam').feature('beamBndsAll').set('entitydim',3);
-model.geom('beam').feature('beamBndsAll').set('input','beamSel');
-model.geom('beam').feature('beamBndsAll').set('outputdim',2);
-model.geom('beam').feature('beamBndsAll').set('selkeep','on');
-bndsM = model.selection('beam_beamBndsAll').inputEntities(); % get output entities
+model.geom(P.geomname).create('beamBndsAll','AdjacentSelection');
+model.geom(P.geomname).feature('beamBndsAll').set('entitydim',3);
+model.geom(P.geomname).feature('beamBndsAll').set('input','beamSel');
+model.geom(P.geomname).feature('beamBndsAll').set('outputdim',2);
+model.geom(P.geomname).feature('beamBndsAll').set('selkeep','on');
+beam.runCurrent;
+bndsM = model.selection([P.geomname,'_beamBndsAll']).inputEntities(); % get output entities
 
 % exclude symmetry planes
 if (abs(P.mevenx) && abs(P.oevenx))
-    bndsM = setdiff(bndsM,P.bndSel.beamXsym);
+    % bndsM = setdiff(bndsM,P.bndSel.Xsym_l);
+    bndsM = setdiff(bndsM,P.bndSel.cylXsym);
 end
 
 if (abs(P.meveny) && abs(P.oeveny))
-    bndsM = setdiff(bndsM,P.bndSel.beamYsym);
+    bndsM = setdiff(bndsM,P.bndSel.cylYsym);
 end
 
 if (abs(P.mevenz) && abs(P.oevenz))
-    bndsM = setdiff(bndsM,P.bndSel.beamZsym);
+    bndsM = setdiff(bndsM,P.bndSel.cylZsym);
 end
 
 %% Form datasets for volume and boundary integrals
@@ -157,8 +159,8 @@ end
 lambdaAll = ofem.lambdaAll;
 wO = c./lambdaAll;
 epsE2Str = 'abs(emw.normE)^2*emw.epsrAv*epsilon0_const';
-LV = symFac*mphint2(model,epsE2Str,'volume','dataset','odset','selection','all','solnum',oModes);
-LVmax = mphmax(model,epsE2Str,'volume','dataset','odset','selection','all','solnum',oModes);
+LV = symFac*mphint2(model,epsE2Str,'volume','dataset','odset','selection',[adomO, bdomO],'solnum',oModes);
+LVmax = mphmax(model,epsE2Str,'volume','dataset','odset','selection',[adomO, bdomO],'solnum',oModes);
 cpl.Veff = (LV./LVmax)./((lambdaAll(oModes)./(2*n)).^3);   %norm to cubic eff wavelength
 
 %% Displacement normalization and zero-point displacement
@@ -170,8 +172,14 @@ maxDisp = mphmax(model,'abs(solid.disp)','volume','dataset','mdset','selection',
 mDispExpr = 'data2(u*nX + v*nY + w*nZ)';
 oEtExpr = ['(',num2str(Dn2),')*epsilon0_const*data1(',...
             'abs(emw.normE)^2-abs(nx*emw.Ex+ny*emw.Ey+nz*emw.Ez)^2)'];
+% Normal D: |n.D|^2 (fixed 2026-12-03). It was sum_i |n_i*D_i|^2, which
+% drops the cross terms 2*n_i*n_j*Re(D_i*conj(D_j)) and is only right on
+% faces normal to a coordinate axis -- not on the elliptical hole walls or
+% tilted sidewalls. n.D is continuous across the interface, so this term no
+% longer depends on which side COMSOL evaluates. Changes gMB (and gOM)
+% relative to results computed before this date.
 oDnExpr = ['(',num2str(Dn2_1),')/epsilon0_const*data1(',...
-            'abs(nx*emw.Dx)^2+abs(ny*emw.Dy)^2+abs(nz*emw.Dz)^2)'];
+            'abs(nx*emw.Dx+ny*emw.Dy+nz*emw.Dz)^2)'];
 MB = [mDispExpr,'*(',oEtExpr,'-',oDnExpr,')'];
 
 % strain components, Voigt notation
@@ -266,7 +274,7 @@ for oi = oModes
             pS1 = pS{1}; pS2 = pS{2}; pS3 = pS{3};
             pS4 = pS{4}; pS5 = pS{5}; pS6 = pS{6};
             
-            % generate expression for photoelastic integrand E.pS.E
+            % generate expression for phodattoelastic integrand E.pS.E
             EpSEDiv =   [pS1,'*',Ex2,'+',pS2,'*',Ey2,'+',pS3,'*',Ez2];
             EpSEShear = [ '2*',pS4,'*',Eyz,'+2*',pS5,'*',Exz,...
                          '+2*',pS6,'*',Exy];
@@ -281,11 +289,38 @@ for oi = oModes
         cpl.gPE(oi,mi) = sum(cpl.gPEc(oi,mi,1:3));
         cpl.gOM(oi,mi) = cpl.gMB(oi,mi) + cpl.gPE(oi,mi);
         
+        %% mechanism breakdown
+        % gMB and gPE carry opposite explicit signs (see the -sgnCpl above
+        % on gMB and the +sgnCpl on gPEc), so the two mechanisms routinely
+        % partially cancel. Recording the fractions makes it visible at a
+        % glance whether a design is MB-dominated, PE-dominated, or sitting
+        % in a cancellation notch where |gOM| is small even though both
+        % mechanisms are individually large -- which is a fragile place for
+        % a design to sit, because small geometry errors move it a lot.
+        gMBr = real(cpl.gMB(oi,mi));
+        gPEr = real(cpl.gPE(oi,mi));
+        gTot = real(cpl.gOM(oi,mi));
+        if gTot ~= 0
+            cpl.gMBfrac(oi,mi) = gMBr/gTot;
+            cpl.gPEfrac(oi,mi) = gPEr/gTot;
+        else
+            % Exact cancellation: the fractions are undefined, not zero.
+            cpl.gMBfrac(oi,mi) = NaN;
+            cpl.gPEfrac(oi,mi) = NaN;
+        end
+        % 1 means the mechanisms reinforce; >1 means they oppose, and the
+        % value is how much cancellation is happening.
+        cpl.gCancel(oi,mi) = (abs(gMBr) + abs(gPEr))/max(abs(gTot),eps);
+        
         % display results
         disp(['  wM = ',num2str(wM*1e-9,'%.2f'),' GHz, g0 = ',...
                  num2str(real(cpl.gMB(oi,mi))*1e-3),' + ',...
                  num2str(real(cpl.gPE(oi,mi))*1e-3),' = ',...
                  num2str(real(cpl.gOM(oi,mi))*1e-3),' kHz']);
+        if cpl.gCancel(oi,mi) > 1.5
+            disp(['       (MB/PE oppose: |MB|+|PE| is ',...
+                  num2str(cpl.gCancel(oi,mi),'%.1f'),'x the net)']);
+        end
         
         %% save params at max OM coupling     
         if (sgnCpl~=0 && abs(real(cpl.gOM(oi,mi))) > cpl.gMax)
@@ -318,6 +353,57 @@ for oi = oModes
     end
     
     oIdx = oIdx + 1;
+end
+
+%% Tidy breakdown table
+% cpl.gMB / gPE / gOM are indexed by ABSOLUTE COMSOL solution number, so
+% they are mostly zeros: a consumer reading cpl.gOM(3,7) cannot tell
+% "this pair has no coupling" from "this pair was never evaluated".
+% cpl.breakdown lists ONLY the pairs actually computed, one row each,
+% sorted by |gOM| so the dominant pair is row 1.
+if ~isempty(oModes) && ~isempty(mModes)
+    [oGrid,mGrid] = meshgrid(oModes,mModes);
+    oCol = oGrid(:);
+    mCol = mGrid(:);
+    nPairs = numel(oCol);
+
+    wMcol   = zeros(nPairs,1);  lamCol  = zeros(nPairs,1);
+    gMBcol  = zeros(nPairs,1);  gPEcol  = zeros(nPairs,1);
+    gOMcol  = zeros(nPairs,1);  fracMB  = zeros(nPairs,1);
+    fracPE  = zeros(nPairs,1);  cancels = zeros(nPairs,1);
+    gP11    = zeros(nPairs,1);  gP12    = zeros(nPairs,1);
+    gP44    = zeros(nPairs,1);
+
+    % Indexed pair by pair rather than with sub2ind, so this stays correct
+    % even if the breakdown arrays ended up sized differently from gOM.
+    for k = 1:nPairs
+        ok = oCol(k);  mk = mCol(k);
+        wMcol(k)  = mfem.freqs(mk);
+        lamCol(k) = lambdaAll(ok)*1e9;      % nm
+        gMBcol(k) = real(cpl.gMB(ok,mk));
+        gPEcol(k) = real(cpl.gPE(ok,mk));
+        gOMcol(k) = real(cpl.gOM(ok,mk));
+        fracMB(k) = real(cpl.gMBfrac(ok,mk));
+        fracPE(k) = real(cpl.gPEfrac(ok,mk));
+        cancels(k)= real(cpl.gCancel(ok,mk));
+        % Photoelastic contribution split by tensor component: the pci loop
+        % switches on one of p11/p12/p44 at a time (see pcompts above).
+        gP11(k)   = real(cpl.gPEc(ok,mk,1));
+        gP12(k)   = real(cpl.gPEc(ok,mk,2));
+        gP44(k)   = real(cpl.gPEc(ok,mk,3));
+    end
+
+    cpl.breakdown = table(oCol,mCol,wMcol,lamCol, ...
+        gMBcol,gPEcol,gOMcol,fracMB,fracPE,cancels,gP11,gP12,gP44, ...
+        'VariableNames',{'oSol','mSol','wM_Hz','lambda_nm', ...
+                         'gMB_Hz','gPE_Hz','gOM_Hz', ...
+                         'fracMB','fracPE','cancelRatio', ...
+                         'gPE_p11_Hz','gPE_p12_Hz','gPE_p44_Hz'});
+
+    % Sort on a precomputed magnitude rather than sortrows'
+    % ComparisonMethod, which is not available for tables in every release.
+    [~,ord] = sort(abs(gOMcol),'descend');
+    cpl.breakdown = cpl.breakdown(ord,:);
 end
 
 ds.cpl = cpl;

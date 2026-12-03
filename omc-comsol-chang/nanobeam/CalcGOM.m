@@ -172,8 +172,14 @@ maxDisp = mphmax(model,'abs(solid.disp)','volume','dataset','mdset','selection',
 mDispExpr = 'data2(u*nX + v*nY + w*nZ)';
 oEtExpr = ['(',num2str(Dn2),')*epsilon0_const*data1(',...
             'abs(emw.normE)^2-abs(nx*emw.Ex+ny*emw.Ey+nz*emw.Ez)^2)'];
+% Normal D: |n.D|^2 (fixed 2026-12-03). It was sum_i |n_i*D_i|^2, which
+% drops the cross terms 2*n_i*n_j*Re(D_i*conj(D_j)) and is only right on
+% faces normal to a coordinate axis -- not on the elliptical hole walls or
+% tilted sidewalls. n.D is continuous across the interface, so this term no
+% longer depends on which side COMSOL evaluates. Changes gMB (and gOM)
+% relative to results computed before this date.
 oDnExpr = ['(',num2str(Dn2_1),')/epsilon0_const*data1(',...
-            'abs(nx*emw.Dx)^2+abs(ny*emw.Dy)^2+abs(nz*emw.Dz)^2)'];
+            'abs(nx*emw.Dx+ny*emw.Dy+nz*emw.Dz)^2)'];
 MB = [mDispExpr,'*(',oEtExpr,'-',oDnExpr,')'];
 
 % strain components, Voigt notation
