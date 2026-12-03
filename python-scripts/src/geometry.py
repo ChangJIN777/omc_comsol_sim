@@ -463,13 +463,24 @@ def check_feasibility(g: Geometry, bounds: dict | None = None, xsect=None):
     # hy_frac_max/hx_frac_max caps, which could disagree with each other and
     # made it hard to reason about what the actual minimum feature was for a
     # given geometry (a % of a shrinking w is not a fixed nm value).
-    sidewall = g.w / 2.0 - g.hy
-    bridge = g.a - 2.0 * g.hx
+    #
+    # Rule changed 2026-12-02 (user request, applied as written):
+    #     w - hy >= 2 * min_feature      (was w/2 - hy >= min_feature)
+    #     a - hx >= min_feature          (was a - 2*hx >= min_feature)
+    # hx and hy are still SEMI-axes in every solver (the hole is 2*hx by 2*hy),
+    # so this rule passes cells whose hole is wider than the beam
+    # (2*hy > w, the beam is cut in two) or whose holes overlap (2*hx > a).
+    # The user chose this over keeping the old rule (which is the same rule
+    # applied to the full hole widths 2*hy, 2*hx).
     min_feature = f["min_feature"]
-    if sidewall < min_feature:
-        reasons.append(f"sidewall {sidewall*1e9:.0f} nm < min {min_feature*1e9:.0f} nm")
+    side = g.w - g.hy
+    bridge = g.a - g.hx
+    if side < 2.0 * min_feature:
+        reasons.append(f"sidewall w - hy {side*1e9:.0f} nm < 2*min_feature "
+                       f"{2*min_feature*1e9:.0f} nm")
     if bridge < min_feature:
-        reasons.append(f"bridge {bridge*1e9:.0f} nm < min {min_feature*1e9:.0f} nm")
+        reasons.append(f"bridge a - hx {bridge*1e9:.0f} nm < min_feature "
+                       f"{min_feature*1e9:.0f} nm")
     if xsect == "wedge" and g.t < wedge_depth(g.w):
         reasons.append(
             f"WEDGE_HOLE_BLIND: thickness t {g.t*1e9:.0f} nm < wedge depth "

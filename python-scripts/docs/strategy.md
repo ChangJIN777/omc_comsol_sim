@@ -153,8 +153,10 @@ each gap past 20%; the frequency terms keep the gaps at 1550 nm / 8 GHz rather
 than at some large gap in the wrong spectral range. Weights live in
 `configs/targets.yaml`.
 
-Feasibility is checked *before* any solve: minimum feature size, minimum
-solid bridge between holes (a − 2·hx), minimum sidewall (w/2 − hy). Infeasible
+Feasibility is checked *before* any solve (since 2026-12-02):
+w − hy ≥ 2·min_feature and a − hx ≥ min_feature, with hx, hy the hole
+semi-axes (so a hole wider than the beam, or overlapping holes, can pass;
+before: w/2 − hy ≥ min_feature and a − 2·hx ≥ min_feature). Infeasible
 candidates return a penalized record — they never crash or launch a simulation.
 
 Loop (in `scripts/run_loop.py`):

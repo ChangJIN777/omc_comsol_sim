@@ -68,8 +68,74 @@ G_MIN_OPT      = 0.15               # minimum acceptable optical gap (relaxed fr
 G_MIN_MECH     = 0.20               # minimum acceptable mechanical gap
 LAMBDA_OPT     = 20.0              # penalty: optical gap < G_MIN_OPT
 LAMBDA_MECH    = 5.0               # soft penalty: mech gap < G_MIN_MECH (reduced; G_m secondary)
-LAMBDA_OPT_F   = 9.0               # penalty: optical center frequency (3x stronger, 2026-07-01)
-LAMBDA_MECH_F  = 0.0               # mechanical frequency penalty DISABLED (f_m unconstrained)
+# Optical centre (detuning) penalty, the rib cell's form (objective_rib,
+# score version 4; 2026-12-02): flat-topped and bounded,
+#   LAMBDA_OPT_F * r / (1 + r),   r = (|f_o_c - OPT_F_TARGET| / OPT_F_TOL_HZ)^8
+# ~0 within +/- OPT_F_TOL_HZ of the target, LAMBDA_OPT_F/2 at OPT_F_TOL_HZ,
+# LAMBDA_OPT_F beyond about 1.5 OPT_F_TOL_HZ. Replaces 9.0 * delta^2 with the
+# +/- 30 % centre window (a gap outside it counted as no gap). Defaults are the
+# rib's (configs/targets.yaml scoring_rib); config keys lambda_optical_freq
+# and optical_freq_tol_THz override them.
+# Height 2000 (2026-12-02, user request; the rib uses 0.4): a gap centred
+# more than ~3 THz (~25 nm) from 1550 nm costs ~2000, so the flat top acts as
+# a hard window (still above INFEASIBLE_SCORE since version 6; with the old
+# -10 sentinel TPE preferred unbuildable cells). It is flat outside it,
+# so it gives no pull toward 1550 nm for a gap far off (an earlier quadratic,
+# then cosh, tail for that was removed, user request).
+LAMBDA_OPT_F   = 2000.0            # height of the detuning penalty (score units)
+OPT_F_TOL_HZ   = 2.0e12            # half-width of its flat top [Hz] (2 THz ~ 16 nm; the rib's 5,
+                                    # narrowed 2026-12-02, user request)
+OPT_F_POWER    = 8.0               # steepness (objective_rib.OPTICAL_FREQ_POWER)
+# Mechanical gap in the score as its WIDTH in GHz (2026-12-02, user request),
+# not the ratio G_m:   + df_m[GHz] - max(0, G_MIN_MECH_GHZ - df_m)^2 / G_MIN_MECH_GHZ
+# with df_m = G_m * f_m_c (the gap's upper - lower edge). Weight 1 per GHz, so
+# a 1.5 GHz gap adds 1.5 (the optical term G_o is ~0.2: the mechanics now
+# dominates). The shortfall has the ratio version's shape (there
+# LAMBDA_MECH = 5 = 1/G_MIN_MECH): no gap costs G_MIN_MECH_GHZ. 1.6 GHz = 20 %
+# of 8 GHz. Config key g_min_mech_GHz; null = the old ratio term (G_m,
+# g_min_mech, LAMBDA_MECH).
+G_MIN_MECH_GHZ = 1.6               # mechanical gap width threshold [GHz]
+# Scoring version of a hole-loop record (key score_version; records without
+# it are 1): 1 = quadratic centre penalty and +/- 30 % centre window,
+# 2 = flat-top penalty and no centre window, 3 = as 2 plus the quadratic tail,
+# 4 = as 3 with the mechanical gap in GHz and the window penalty (never run),
+# 5 = flat top only (no tail; height 2000, 2 THz), mechanical gap in GHz and
+# window penalty, 6 = as 5 with the sentinel scores below every real score
+# (see INFEASIBLE_SCORE). Records of version 5/6 with g_min_mech_GHz null
+# score the mechanical gap as the ratio G_m.
+HOLE_SCORE_VERSION = 6
+
+# Sentinel scores (score version 6, 2026-12-02). They must rank BELOW every
+# real cell: with the 2000 flat top an off-target real cell scores about
+# -2000, and the old sentinels (-10 infeasible, -5 failed) made TPE steer
+# into unbuildable geometry (v3 run: 95 of 98 cells infeasible). Real scores
+# are floored at REAL_SCORE_FLOOR (the light-cone and f_m > 10 GHz terms have
+# no upper limit), so the order infeasible < failed < any real cell always
+# holds. TPE only uses the ranking, so the size of the gap does not matter.
+REAL_SCORE_FLOOR = -9000.0
+FAILED_SCORE     = -9500.0     # solver exception or non-finite gaps
+INFEASIBLE_SCORE = -10000.0    # fails the feasibility check (never solved)
+
+
+def hole_score_version(g_min_mech_ghz=G_MIN_MECH_GHZ):
+    """score_version of a record (the same in both mechanical modes; the
+    record's g_min_mech_GHz tells them apart)."""
+    return HOLE_SCORE_VERSION
+
+
+def mech_gap_ghz(G_m, f_m_c):
+    """Width of the mechanical gap [GHz] from its ratio and centre [Hz]."""
+    if not (np.isfinite(G_m) and np.isfinite(f_m_c)) or f_m_c <= 0:
+        return 0.0
+    return float(G_m * f_m_c * 1e-9)
+# Mechanical WINDOW penalty (on since 2026-12-02, the rib's lambda_mech_window):
+#   LAMBDA_MECH_F * (max(0, (MECH_F_MIN - f_m)/MECH_F_MIN)^2
+#                    + max(0, (f_m - MECH_F_MAX)/MECH_F_MAX)^2)
+# 0 inside [MECH_F_MIN, MECH_F_MAX] = 5-10 GHz and 0 when there is no
+# mechanical gap. 2000: 10.5 GHz costs 5, 11 GHz 20, 4.5 GHz 20. Needed since
+# the gap is scored as its width in GHz, which grows with its frequency.
+# Config key lambda_mech_window (0 = off, the old behaviour).
+LAMBDA_MECH_F  = 2000.0            # mechanical window penalty weight
 # Thinness/narrowness are REWARD terms (2026-07-02), not threshold penalties:
 # continuously additive across the full bounds range like G_o/G_m, so there's
 # no value of t or w below which it "stops getting better" — smaller is
@@ -183,9 +249,49 @@ def breathing_gap(freqs_all, fy_arr, fy_thresh=FY_THRESH,
 
 # ── Score ─────────────────────────────────────────────────────────────────────
 
+def optical_detune_penalty(f_o_c, lambda_opt_f=LAMBDA_OPT_F, tol_hz=OPT_F_TOL_HZ):
+    """Flat-top detuning penalty of an optical gap centred at f_o_c [Hz] (the
+    rib's form, objective_rib.optical_terms):
+      lambda_opt_f * r / (1 + r),  r = (|f_o_c - OPT_F_TARGET| / tol_hz)^OPT_F_POWER
+    ~0 within ~tol_hz/2, lambda_opt_f/2 at tol_hz, lambda_opt_f beyond ~1.5 tol_hz."""
+    r = (abs(float(f_o_c) - OPT_F_TARGET) / float(tol_hz)) ** OPT_F_POWER
+    if not np.isfinite(r):
+        return float(lambda_opt_f)
+    return float(lambda_opt_f * r / (1.0 + r))
+
+
+def optical_value(G_o, f_o_c, a, *, g_min_opt=G_MIN_OPT, lambda_opt_f=LAMBDA_OPT_F,
+                  opt_f_tol_hz=OPT_F_TOL_HZ):
+    """The optical part of score_result for one gap: G_o minus its size,
+    detuning and light-cone penalties (what the gap choice maximizes, as the
+    rib's gap_value)."""
+    pen = LAMBDA_OPT * max(0.0, g_min_opt - G_o) ** 2
+    pen += optical_detune_penalty(f_o_c, lambda_opt_f, opt_f_tol_hz)
+    if a is not None:
+        light_line = C0 / (2.0 * a)
+        pen += LAMBDA_LIGHTCONE * max(0.0, (f_o_c - light_line) / light_line) ** 2
+    return float(G_o - pen)
+
+
 def score_result(G_o, G_m, f_o_c, f_m_c, t=None, w=None, a=None, *, require_opt=True,
-                 require_mech=True, g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH):
+                 require_mech=True, g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH,
+                 lambda_opt_f=LAMBDA_OPT_F, opt_f_tol_hz=OPT_F_TOL_HZ,
+                 g_min_mech_ghz=G_MIN_MECH_GHZ, lambda_mech_window=LAMBDA_MECH_F):
     """Scalar score to maximise.  Higher is better.
+
+    lambda_mech_window: weight of the mechanical window penalty (gap centre
+    outside MECH_F_MIN..MECH_F_MAX, fractional distance squared); not applied
+    when there is no mechanical gap (G_m = 0 or f_m_c = 0). 0 = off.
+
+    g_min_mech_ghz: the mechanical gap enters as its width
+    df_m = G_m * f_m_c in GHz (weight 1 per GHz), with the shortfall penalty
+    max(0, g_min_mech_ghz - df_m)^2 / g_min_mech_ghz; g_min_mech is then not
+    used. None = the ratio term G_m with LAMBDA_MECH and g_min_mech.
+
+    lambda_opt_f / opt_f_tol_hz: height and flat-top half-width [Hz] of the
+    optical detuning penalty (optical_detune_penalty; config keys
+    lambda_optical_freq and optical_freq_tol_THz). No gap: pass
+    f_o_c = OPT_F_TARGET, as the callers do, so there is no detuning penalty.
 
     require_opt/require_mech: when False, that gap contributes NOTHING to
     the score — not as a reward (no +G term), not as a penalty (no gap-size
@@ -210,7 +316,7 @@ def score_result(G_o, G_m, f_o_c, f_m_c, t=None, w=None, a=None, *, require_opt=
     to skip (e.g. old records without params).
     """
     if not (np.isfinite(G_o) and np.isfinite(G_m)):
-        return -5.0
+        return FAILED_SCORE
     base = 0.0
     pen_g = 0.0
     pen_of = 0.0
@@ -219,7 +325,7 @@ def score_result(G_o, G_m, f_o_c, f_m_c, t=None, w=None, a=None, *, require_opt=
     if require_opt:
         base += G_o
         pen_g += LAMBDA_OPT * max(0.0, g_min_opt - G_o) ** 2
-        pen_of = LAMBDA_OPT_F * ((f_o_c - OPT_F_TARGET) / OPT_F_TARGET) ** 2
+        pen_of = optical_detune_penalty(f_o_c, lambda_opt_f, opt_f_tol_hz)
         if a is not None:
             # Light line at the zone edge (k_z = pi/a), where the gap is
             # defined. Continuous: zero penalty at/below the light line,
@@ -230,13 +336,18 @@ def score_result(G_o, G_m, f_o_c, f_m_c, t=None, w=None, a=None, *, require_opt=
             excess = max(0.0, (f_o_c - light_line) / light_line)
             pen_lc = LAMBDA_LIGHTCONE * excess ** 2
     if require_mech:
-        base += G_m
-        pen_g += LAMBDA_MECH * max(0.0, g_min_mech - G_m) ** 2
-        if LAMBDA_MECH_F > 0:
+        if g_min_mech_ghz is not None:
+            df_m = mech_gap_ghz(G_m, f_m_c)
+            base += df_m
+            pen_g += max(0.0, g_min_mech_ghz - df_m) ** 2 / g_min_mech_ghz
+        else:
+            base += G_m
+            pen_g += LAMBDA_MECH * max(0.0, g_min_mech - G_m) ** 2
+        if lambda_mech_window > 0 and G_m > 0 and f_m_c > 0:
             if f_m_c < MECH_F_MIN:
-                pen_mf = LAMBDA_MECH_F * ((MECH_F_MIN - f_m_c) / MECH_F_MIN) ** 2
+                pen_mf = lambda_mech_window * ((MECH_F_MIN - f_m_c) / MECH_F_MIN) ** 2
             elif f_m_c > MECH_F_MAX:
-                pen_mf = LAMBDA_MECH_F * ((f_m_c - MECH_F_MAX) / MECH_F_MAX) ** 2
+                pen_mf = lambda_mech_window * ((f_m_c - MECH_F_MAX) / MECH_F_MAX) ** 2
     else:
         if t is not None:
             thinness = (T_MAX_BOUND - t) / (T_MAX_BOUND - T_MIN_BOUND)
@@ -244,7 +355,7 @@ def score_result(G_o, G_m, f_o_c, f_m_c, t=None, w=None, a=None, *, require_opt=
         if w is not None:
             narrowness = (W_MAX_BOUND - w) / (W_MAX_BOUND - W_MIN_BOUND)
             base += LAMBDA_WIDTH * narrowness
-    return float(base - pen_g - pen_of - pen_mf - pen_lc)
+    return float(max(REAL_SCORE_FLOOR, base - pen_g - pen_of - pen_mf - pen_lc))
 
 
 # ── Full single-candidate evaluation ─────────────────────────────────────────
@@ -281,8 +392,15 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
              require_opt=True, require_mech=True,
              g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH, xsect=None,
              optical="comsol", tidy3d_options=None, tidy3d_tag=None,
-             index=None, verbose=True):
+             index=None, verbose=True, lambda_opt_f=LAMBDA_OPT_F,
+             opt_f_tol_hz=OPT_F_TOL_HZ,
+             g_min_mech_ghz=G_MIN_MECH_GHZ, lambda_mech_window=LAMBDA_MECH_F):
     """Set geometry, run both sweeps, return result dict.
+
+    Optical gap (score version 2 on, as the rib): the fundamental gap at the
+    zone edge wherever it is centred (no +/- 30 % centre window); how far it
+    is from 1550 nm is charged by the detuning penalty of score_result
+    (lambda_opt_f, opt_f_tol_hz).
 
     optical: "comsol" (default, unchanged) or "tidy3d". With "tidy3d" the
     optical gap comes from optical_tidy3d.run_optical_tidy3d (cloud, COSTS
@@ -324,7 +442,12 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
             g, celltype="hole", eval_id=rid, f_target=OPT_F_TARGET,
             options=tidy3d_options, optical_study=study_opt, n_k_default=n_k,
             xsect=xsect, verbose=verbose,
-            on_progress=lambda m: print(f"       [tidy3d] {m}", flush=True))
+            on_progress=lambda m: print(f"       [tidy3d] {m}", flush=True),
+            # rib-style gap choice: no centre window, the gap's score value
+            gap_value=lambda gp: optical_value(
+                gp.normalized_gap, gp.f_center, g.a, g_min_opt=g_min_opt,
+                lambda_opt_f=lambda_opt_f, opt_f_tol_hz=opt_f_tol_hz),
+            score_version=hole_score_version(g_min_mech_ghz))
         gp_o = o["gap"]
         k_o = np.asarray(o["k_frac"], dtype=float)
         freqs_o = np.asarray(o["freqs_hz"], dtype=float)
@@ -354,8 +477,9 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
     f_m_largest_c = gp_m_largest.f_center        if gp_m_largest.found else 0.0
 
     # ── Optical, COMSOL ───────────────────────────────────────────────────────
-    # Sweep zone-edge half of BZ (k ∈ [0.5,1.0]×π/a); detect gap nearest to
-    # 1550 nm at zone edge then track across provided k-points.
+    # Sweep zone-edge half of BZ (k ∈ [0.5,1.0]×π/a); take the fundamental gap
+    # at the zone edge (no centre window, score version 2) and track it across
+    # the provided k-points.
     if optical == "comsol":
         z_family = study_z_family(study_opt, xsect)
         k_o, freqs_o = _opt_sweep(model, g, study_opt, n_k, n_bands_opt,
@@ -363,13 +487,16 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
                                   thickness=THICKNESS_PARAM["hole"], info=z_info)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            gp_o = optical_gap_tracked(freqs_o)
+            gp_o = optical_gap_tracked(freqs_o, rel_tol=float("inf"))
     G_o   = gp_o.normalized_gap if gp_o.found else 0.0
     f_o_c = gp_o.f_center        if gp_o.found else OPT_F_TARGET
 
     sc = score_result(G_o, G_m, f_o_c, f_m_c, t=g.t, w=g.w, a=g.a, require_opt=require_opt,
                       require_mech=require_mech, g_min_opt=g_min_opt,
-                      g_min_mech=g_min_mech)
+                      g_min_mech=g_min_mech, lambda_opt_f=lambda_opt_f,
+                      opt_f_tol_hz=opt_f_tol_hz,
+                      g_min_mech_ghz=g_min_mech_ghz,
+                      lambda_mech_window=lambda_mech_window)
 
     rec = dict(
         id=rid,
@@ -391,6 +518,14 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
         fy_computed=bool(compute_fy),
         require_opt=bool(require_opt), require_mech=bool(require_mech),
         g_min_opt=float(g_min_opt), g_min_mech=float(g_min_mech),
+        score_version=hole_score_version(g_min_mech_ghz),
+        mechanical_gap_GHz=mech_gap_ghz(G_m, f_m_c),
+        g_min_mech_GHz=(None if g_min_mech_ghz is None else float(g_min_mech_ghz)),
+        lambda_mech_window=float(lambda_mech_window),
+        lambda_optical_freq=float(lambda_opt_f),
+        optical_freq_tol_THz=float(opt_f_tol_hz) * 1e-12,
+        pen_detune_o=(optical_detune_penalty(f_o_c, lambda_opt_f, opt_f_tol_hz)
+                      if require_opt else None),
         score=sc,
         status="success",
         # store band data for plotting
@@ -441,7 +576,9 @@ def _search_dims(fixed_t=None):
 def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                    require_opt=True, require_mech=True,
                    g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH,
-                   optical_engine="comsol", fixed_t=None):
+                   optical_engine="comsol", fixed_t=None,
+                   lambda_opt_f=LAMBDA_OPT_F, opt_f_tol_hz=OPT_F_TOL_HZ,
+                   g_min_mech_ghz=G_MIN_MECH_GHZ, lambda_mech_window=LAMBDA_MECH_F):
     """optical_engine: only prior records solved with this optics engine seed
     the model (records without the field are COMSOL ones); COMSOL and Tidy3D
     gaps of the same cell differ, so mixing them would confuse TPE.
@@ -465,6 +602,7 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
             n_added = 0
             n_other_engine = 0
             n_other_t = 0
+            n_old_gap = 0
             for r in prior_results:
                 params = r.get("params")
                 if params is None or r.get("status") not in ("success", None):
@@ -498,7 +636,12 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                 sc = score_result(G_o, G_m, f_oc, f_mc, t=t_val, w=w_val, a=a_val,
                                   require_opt=require_opt,
                                   require_mech=require_mech, g_min_opt=g_min_opt,
-                                  g_min_mech=g_min_mech)
+                                  g_min_mech=g_min_mech, lambda_opt_f=lambda_opt_f,
+                                  opt_f_tol_hz=opt_f_tol_hz,
+                                  g_min_mech_ghz=g_min_mech_ghz,
+                                  lambda_mech_window=lambda_mech_window)
+                if int(r.get("score_version") or 1) < 2:
+                    n_old_gap += 1
                 trial_params = {f"u{i}": float(u[i]) for i in dims}
                 trial = optuna.trial.create_trial(params=trial_params,
                                                   distributions=dists,
@@ -510,6 +653,11 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                      f"not used" if n_other_engine else "")
                   + (f"; {n_other_t} prior result(s) at another thickness not used"
                      if n_other_t else ""))
+            if n_old_gap:
+                print(f"  [Optuna] {n_old_gap} seed(s) are score-version-1 records: "
+                      "their optical gap was chosen with the old +/- 30 % centre "
+                      "window (a gap outside it is stored as none) and is re-scored "
+                      "as stored")
         return ("optuna", study)
     except ImportError:
         return ("halton", HaltonSampler(seed=seed))
@@ -1985,7 +2133,7 @@ def _run_characterization(model, best_rec, args, out_dir=None, no_cache=False):
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            gap_TE = optical_gap_tracked(freqs_TE_det)
+            gap_TE = optical_gap_tracked(freqs_TE_det, rel_tol=float("inf"))
             # fy_sym here is ALWAYS real (compute_fy=True above, regardless of
             # --no-fy at optimization time), so this is fy-VERIFIED: only bands
             # with breathing fraction >= FY_THRESH can define the gap. This can
@@ -2211,11 +2359,11 @@ def _scatter_gap_tw(ax, t_nm, w_nm, G, fy_mask, label, cmap, target=0.20,
 
 
 def _plot_progress(results, out_path, require_opt=True, require_mech=True,
-                   g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH):
+                   g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH, g_min_mech_ghz=None):
     """Save a 4-panel figure: score history, Pareto scatter, and G_o/G_m
     vs. (t, w) scatters (marginalized over a/hx/hy) for live geometry insight.
 
-    Score range is dominated by infeasible results (score=-10) so we clip axes
+    Score range is dominated by infeasible results (INFEASIBLE_SCORE) so we clip axes
     to the 5th-95th percentile of finite scores to make the interesting region
     visible. The running-best line (non-decreasing) shows actual progress.
 
@@ -2228,8 +2376,8 @@ def _plot_progress(results, out_path, require_opt=True, require_mech=True,
     G_o = [r["G_o"] * 100 for r in results]
     G_m = [r["G_m"] * 100 for r in results]
 
-    # Filter by STATUS, not a numeric score threshold — "infeasible" (-10.0)
-    # and "failed" (-5.0, a COMSOL exception) are both sentinel non-evaluations,
+    # Filter by STATUS, not a numeric score threshold — "infeasible" and
+    # "failed" (a COMSOL exception) are both sentinel non-evaluations,
     # not real scores. An earlier `s > -9` threshold caught -10.0 but let -5.0
     # slip through, which dragged the 5th percentile down to exactly -5.0
     # whenever a few failed evals were present, clipping the y-axis/colorbar
@@ -2264,7 +2412,10 @@ def _plot_progress(results, out_path, require_opt=True, require_mech=True,
     # 0.20 co-optimized formula) is meaningless once thresholds change or a
     # gap is excluded, and doubly so once the thickness/width reward (only
     # active when require_mech=False) shifts the achievable score range.
-    if require_opt and require_mech:
+    if require_opt and require_mech and g_min_mech_ghz is not None:
+        practical_target = g_min_opt + g_min_mech_ghz
+        target_label = f"Target ({practical_target:.2f} = g_min_opt+g_min_mech_GHz)"
+    elif require_opt and require_mech:
         practical_target = g_min_opt + g_min_mech
         target_label = f"Target ({practical_target:.2f} = g_min_opt+g_min_mech)"
     elif require_opt and not require_mech:
@@ -2393,7 +2544,7 @@ def _print_progress(st):
 
 
 def _save_progress(st, path, out_json, require_opt=True, require_mech=True,
-                   g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH):
+                   g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH, g_min_mech_ghz=None):
     """Write a human-readable progress snapshot to *path* (overwrite each time)."""
     import datetime
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2445,9 +2596,11 @@ def _save_progress(st, path, out_json, require_opt=True, require_mech=True,
         )
 
     lines.append("")
+    m_target = (f"Δf_m ≥ {g_min_mech_ghz:g} GHz (scored in GHz)"
+                if g_min_mech_ghz is not None else f"G_m ≥ {g_min_mech*100:.0f}%")
     if require_opt and require_mech:
-        lines.append(f"Targets: G_o ≥ {g_min_opt*100:.0f}%   G_m ≥ {g_min_mech*100:.0f}%   "
-                     "f_o ≈ 1550 nm   f_m ∈ 5-10 GHz")
+        lines.append(f"Targets: G_o ≥ {g_min_opt*100:.0f}%   {m_target}   "
+                     "f_o ≈ 1550 nm (flat-top penalty)   f_m ∈ 5-10 GHz")
     elif require_opt and not require_mech:
         lines.append(f"Targets: G_o ≥ {g_min_opt*100:.0f}%   f_o ≈ 1550 nm   "
                      f"(G_m not in cost function — thinness/narrowness reward "
@@ -2515,6 +2668,39 @@ def main():
     )
     require_opt  = cfg["require_opt"]
     require_mech = cfg["require_mech"]
+    # Optical detuning penalty: flat-top height and half-width (the rib's
+    # form). Absent or null = LAMBDA_OPT_F / OPT_F_TOL_HZ.
+    try:
+        lambda_opt_f = float(LAMBDA_OPT_F if cfg.get("lambda_optical_freq") is None
+                             else cfg["lambda_optical_freq"])
+        opt_f_tol_hz = 1e12 * float(OPT_F_TOL_HZ * 1e-12
+                                    if cfg.get("optical_freq_tol_THz") is None
+                                    else cfg["optical_freq_tol_THz"])
+        # mechanical gap scored in GHz; an explicit null = the ratio G_m
+        g_min_mech_ghz = (float(cfg["g_min_mech_GHz"]) if "g_min_mech_GHz" in cfg
+                          and cfg["g_min_mech_GHz"] is not None
+                          else None if "g_min_mech_GHz" in cfg else G_MIN_MECH_GHZ)
+        lambda_mech_window = float(LAMBDA_MECH_F if cfg.get("lambda_mech_window") is None
+                                   else cfg["lambda_mech_window"])
+    except (TypeError, ValueError) as err:
+        print(f"[FAIL] lambda_optical_freq / optical_freq_tol_THz / "
+              f"g_min_mech_GHz / lambda_mech_window: {err}")
+        sys.exit(2)
+    if not lambda_mech_window >= 0:
+        print(f"[FAIL] lambda_mech_window must be >= 0, got {lambda_mech_window}")
+        sys.exit(2)
+    if g_min_mech_ghz is not None and not g_min_mech_ghz > 0:
+        print(f"[FAIL] g_min_mech_GHz must be > 0 (or null for the ratio G_m), "
+              f"got {g_min_mech_ghz}")
+        sys.exit(2)
+    if "lambda_optical_freq_tail" in cfg or "lambda_optical_freq_quad" in cfg:
+        print("[FAIL] lambda_optical_freq_tail / _quad: the detuning tail was "
+              "removed (flat top only); delete the key")
+        sys.exit(2)
+    if not (lambda_opt_f >= 0 and opt_f_tol_hz > 0):
+        print(f"[FAIL] lambda_optical_freq must be >= 0 and optical_freq_tol_THz "
+              f"> 0, got {lambda_opt_f} and {opt_f_tol_hz * 1e-12}")
+        sys.exit(2)
 
     # Cross-section: `xsect: rect | wedge`. Without the key this loop keeps
     # what it has always done: the wedge template (omc_unitcell_iso.mph), all
@@ -2601,11 +2787,21 @@ def main():
     optimizer = make_optimizer(args.n_init, prior_results=prior, bounds=bounds,
                                require_opt=require_opt, require_mech=require_mech,
                                g_min_opt=args.g_min_opt, g_min_mech=args.g_min_mech,
-                               optical_engine=optical, fixed_t=fixed_t)
+                               optical_engine=optical, fixed_t=fixed_t,
+                               lambda_opt_f=lambda_opt_f, opt_f_tol_hz=opt_f_tol_hz,
+                               g_min_mech_ghz=g_min_mech_ghz,
+                               lambda_mech_window=lambda_mech_window)
     print(f"Optimizer: {optimizer[0]}  |  n_init={args.n_init}  "
           f"n_iter={args.n_iter}  n_k={args.n_k}  compute_fy={compute_fy}")
     print(f"Scoring: require_opt={require_opt} (g_min={args.g_min_opt})  "
-          f"require_mech={require_mech} (g_min={args.g_min_mech})")
+          f"require_mech={require_mech} ("
+          + (f"gap width in GHz, weight 1/GHz, g_min={g_min_mech_ghz:g} GHz"
+             if g_min_mech_ghz is not None else f"ratio, g_min={args.g_min_mech}")
+          + (f", window {MECH_F_MIN*1e-9:g}-{MECH_F_MAX*1e-9:g} GHz x{lambda_mech_window:g}"
+             if lambda_mech_window > 0 else ", no window")
+          + f")  | optical detuning: flat-top {lambda_opt_f:g} beyond "
+          f"+/- {opt_f_tol_hz * 1e-12:g} THz of 1550 nm, no tail "
+          f"(score version {hole_score_version(g_min_mech_ghz)})")
 
     results = list(prior)   # carry over prior results for progress plot
     # Track best among NEW evaluations only (prior scores may be stale/fake)
@@ -2653,7 +2849,7 @@ def main():
 
         if not ok:
             rec = dict(id=_make_id(g.as_dict(), xsect, index, tidy3d_tag), u=u,
-                       score=-10.0, G_o=0.0, G_m=0.0,
+                       score=INFEASIBLE_SCORE, G_o=0.0, G_m=0.0,
                        status="infeasible", reasons=reasons, xsect=xsect,
                        optical_backend=optical, mech_backend="comsol",
                        optical_engine=optical,
@@ -2661,7 +2857,7 @@ def main():
                        optical_center_frequency=0.0,
                        mechanical_center_frequency=0.0,
                        params=g.as_dict())
-            opt_tell(optimizer, u, -10.0, trial)
+            opt_tell(optimizer, u, INFEASIBLE_SCORE, trial)
             if fixed_t is not None:
                 rec["fixed_t"] = fixed_t
             save_result(rec)
@@ -2685,10 +2881,13 @@ def main():
                            g_min_opt=args.g_min_opt, g_min_mech=args.g_min_mech,
                            xsect=xsect, optical=optical,
                            tidy3d_options=tidy3d_options, tidy3d_tag=tidy3d_tag,
-                           index=index)
+                           index=index, lambda_opt_f=lambda_opt_f,
+                           opt_f_tol_hz=opt_f_tol_hz,
+                           g_min_mech_ghz=g_min_mech_ghz,
+                           lambda_mech_window=lambda_mech_window)
         except Exception as e:
             rec = dict(id=_make_id(g.as_dict(), xsect, index, tidy3d_tag), u=u,
-                       score=-5.0, G_o=0.0, G_m=0.0,
+                       score=FAILED_SCORE, G_o=0.0, G_m=0.0,
                        status="failed", error=str(e), xsect=xsect,
                        optical_backend=optical, mech_backend="comsol",
                        optical_engine=optical, optical_index=index,
@@ -2734,7 +2933,7 @@ def main():
             recent.pop(0)
 
         print(f"       G_o={rec['G_o']*100:.1f}%  "
-              f"G_m={rec['G_m']*100:.1f}%  "
+              f"G_m={rec['G_m']*100:.1f}% ({rec.get('mechanical_gap_GHz', 0.0):.2f} GHz)  "
               f"f_o={rec.get('f_o_nm', float('nan')):.0f} nm  "
               f"f_m={rec.get('f_m_GHz', 0.0):.2f} GHz  "
               f"score={sc:+.4f}  "
@@ -2744,13 +2943,13 @@ def main():
         _print_progress(st)
         _save_progress(st, args.progress_file, args.out_json, require_opt=require_opt,
                        require_mech=require_mech, g_min_opt=args.g_min_opt,
-                       g_min_mech=args.g_min_mech)
+                       g_min_mech=args.g_min_mech, g_min_mech_ghz=g_min_mech_ghz)
 
         # Save JSON + progress plot after each iteration
         _save_json(results, args.out_json)
         _plot_progress(results, args.out_fig, require_opt=require_opt,
                        require_mech=require_mech, g_min_opt=args.g_min_opt,
-                       g_min_mech=args.g_min_mech)
+                       g_min_mech=args.g_min_mech, g_min_mech_ghz=g_min_mech_ghz)
         if keeper is not None:
             # only now, with the record in sqlite and out_json: an interrupted
             # run never lacks files of a cell that was not yet superseded

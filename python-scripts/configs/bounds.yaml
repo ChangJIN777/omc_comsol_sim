@@ -20,21 +20,24 @@ variables:
   a:  { min: 0.40e-6, max: 0.90e-6 }   # lattice constant [m]
   # w lower bound dropped 450->300nm (2026-07-02) to let the optical-only
   # narrowness reward explore past the old floor.
-  w:  { min: 0.30e-6, max: 0.90e-6 }   # beam width [m]
+  w:  { min: 0.50e-6, max: 0.90e-6 }   # beam width [m]
   hx: { min: 0.08e-6, max: 0.50e-6 }   # hole semi-axis along beam axis [m]
-  hy: { min: 0.10e-6, max: 0.80e-6 }   # hole semi-axis along beam width [m]
+  hy: { min: 0.10e-6, max: 0.60e-6 }   # hole semi-axis along beam width [m]
   # t now a free variable (u[4]). Old 4-D results correspond to u4=0 (t=t.min below).
   # Diamond-on-insulator films commercially available at 220, 300, 350, 400nm.
   # Larger t → stronger TE confinement → bigger optical gap at 1550nm.
   # Lower bound dropped 220->150nm (2026-07-02) — the optical-only campaign's
   # thinness reward was pinning t against the old 220nm floor.
-  t:  { min: 0.15e-6, max: 0.30e-6 }   # beam thickness [m]
+  t:  { min: 0.10e-6, max: 0.40e-6 }   # beam thickness [m]
 
 # Fabrication / feasibility constraints enforced BEFORE any simulation.
 # A candidate violating these returns a penalized "infeasible" result (no solve).
 feasibility:
-  # Single absolute minimum feature size (2026-07-02): both the sidewall
-  # (w/2 - hy) and the bridge (a - 2*hx) must be at least this thick. Replaces
+  # Rule since 2026-12-02 (src/geometry.check_feasibility):
+  #   w - hy >= 2*min_feature   and   a - hx >= min_feature
+  # (hx, hy are semi-axes, so this allows a hole wider than the beam or
+  # overlapping holes). Before: w/2 - hy >= min_feature, a - 2*hx >= min_feature.
+  # History: single absolute minimum feature size (2026-07-02). Replaces
   # the old f_min/min_sidewall/min_bridge/hy_frac_max/hx_frac_max mix — a
   # percentage of a shrinking w or a isn't a fixed nm value, which made it
   # hard to reason about what the real minimum feature was for a given design.

@@ -1,4 +1,5 @@
 """Minimal tests that run with numpy only (no MPB/COMSOL)."""
+import math
 import os
 import sys
 
@@ -28,6 +29,18 @@ def test_feasibility_rejects_oversized_hole():
     g = u_to_geometry([0.0, 0.0, 1.0, 1.0])
     ok, reasons = check_feasibility(g)
     assert ok is False and len(reasons) > 0
+    # rule since 2026-12-02: w - hy >= 2*min_feature, a - hx >= min_feature
+    from geometry import Geometry, load_bounds
+    mf = load_bounds()["feasibility"]["min_feature"]
+    cell = dict(a=600e-9, w=700e-9, t=250e-9, hx=200e-9, hy=200e-9)
+    assert check_feasibility(Geometry(**cell)) == (True, [])
+    on_w = dict(cell, hy=cell["w"] - 2 * mf - 1e-12)        # just inside
+    assert check_feasibility(Geometry(**on_w))[0] is True
+    ok, reasons = check_feasibility(Geometry(**dict(cell, hy=cell["w"] - 2 * mf + 1e-9)))
+    assert ok is False and reasons[0].startswith("sidewall w - hy")
+    assert check_feasibility(Geometry(**dict(cell, hx=cell["a"] - mf - 1e-12)))[0] is True
+    ok, reasons = check_feasibility(Geometry(**dict(cell, hx=cell["a"] - mf + 1e-9)))
+    assert ok is False and reasons[0].startswith("bridge a - hx")
 
 
 def test_largest_gap_detects_clean_gap():
@@ -508,10 +521,11 @@ def test_rib_score_v4_terms_and_sum():
         ref_lc = hole.LAMBDA_LIGHTCONE * max(
             0.0, (f_c - 299_792_458.0 / (2 * aa)) / (299_792_458.0 / (2 * aa))) ** 2
         assert abs(o["pen_lightcone_o"] - ref_lc) < 1e-12
-    # on target the whole score is the hole loop's (its detuning term is the
-    # quadratic of version 3; its size penalties are not triggered here)
+    # on target the whole score is the hole loop's (both detuning terms are
+    # 0 there; its size penalties are not triggered here)
     for f_m in (5.5e9, 8e9, 9.5e9):           # in the window (its weight there is 0)
-        ref = hole.score_result(0.30, 0.25, hole.OPT_F_TARGET, f_m, a=570e-9)
+        ref = hole.score_result(0.30, 0.25, hole.OPT_F_TARGET, f_m, a=570e-9,
+                                g_min_mech_ghz=None)      # the ratio G_m
         mine = objective_rib.rib_score(0.30, F_T, True, 0.25, f_m, True, a=570e-9,
                                        f_o_target=F_T, f_m_target=8e9, weights=w)[0]
         assert abs(mine - ref) < 1e-9, f_m
@@ -704,7 +718,9 @@ def test_score_version_keeps_ids_and_warm_starts_apart():
 
 def test_hole_scoring_is_unchanged_by_the_rib_score_change():
     """objective._score and run_opt_comsol.score_result against independent
-    re-statements of their formulas, and no rib key in a hole record."""
+    re-statements of their formulas, and no rib key in a hole record.
+    (run_opt_comsol's detuning penalty is the rib's flat-top one since score
+    version 2 of that loop, 2026-12-02; objective._score is unchanged.)"""
     import objective
     targets = objective._load("targets.yaml")
     f_t = 299_792_458.0 / (targets["optical"]["target_wavelength_nm"] * 1e-9)
@@ -727,25 +743,102 @@ def test_hole_scoring_is_unchanged_by_the_rib_score_change():
                 "pen_detune_o", "pen_lightcone_o", "pen_size_m", "pen_window_m",
                 "pen_center_m"):
         assert key not in rec, key
-    # the hole loop: constants and formula as they were
+    # the hole loop: its constants, and the rib's flat-top detuning penalty
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
     import matplotlib
     matplotlib.use("Agg")
     import run_opt_comsol as hole
     assert (hole.G_MIN_OPT, hole.G_MIN_MECH, hole.LAMBDA_OPT, hole.LAMBDA_MECH,
             hole.LAMBDA_OPT_F, hole.LAMBDA_MECH_F, hole.LAMBDA_LIGHTCONE) == (
-        0.15, 0.20, 20.0, 5.0, 9.0, 0.0, 2000.0)
+        0.15, 0.20, 20.0, 5.0, 2000.0, 2000.0, 2000.0)
+    assert (hole.OPT_F_TOL_HZ, hole.OPT_F_POWER, hole.G_MIN_MECH_GHZ,
+            hole.HOLE_SCORE_VERSION) == (2e12, 8.0, 1.6, 6)
+    assert not hasattr(hole, "LAMBDA_OPT_F_TAIL")          # the tail was removed
+    assert (hole.hole_score_version(), hole.hole_score_version(None)) == (6, 6)
+    # sentinels rank below every real cell: infeasible < failed < floor
+    assert hole.INFEASIBLE_SCORE < hole.FAILED_SCORE < hole.REAL_SCORE_FLOOR < -2000 - 2000
+
+    def close(x, y, tol=1e-10):       # the flat top reaches 2000
+        return abs(x - y) <= tol * max(1.0, abs(y))
     for _ in range(200):
         G_o, G_m = rng.uniform(0, 0.4, 2)
         f_o, a = f_t * rng.uniform(0.6, 1.4), rng.uniform(500e-9, 900e-9)
         ll = 299_792_458.0 / (2 * a)
+        r = (abs(f_o - f_t) / 2e12) ** 8
         ref = (G_o + G_m - 20 * max(0, 0.15 - G_o) ** 2 - 5 * max(0, 0.20 - G_m) ** 2
-               - 9 * ((f_o - f_t) / f_t) ** 2 - 2000 * max(0, (f_o - ll) / ll) ** 2)
-        assert abs(hole.score_result(G_o, G_m, f_o, 3e9, a=a) - ref) < 1e-10
-    assert hole.score_result(float("nan"), 0.2, f_t, 8e9) == -5.0
-    # the hole gap function keeps its centre window
+               - 2000 * r / (1 + r) - 2000 * max(0, (f_o - ll) / ll) ** 2)
+        # ratio mechanical term (g_min_mech_ghz=None)
+        # (3 GHz is below the 5-10 GHz window: its penalty, off here)
+        assert close(hole.score_result(G_o, G_m, f_o, 3e9, a=a, g_min_mech_ghz=None,
+                                       lambda_mech_window=0.0), ref)
+        # default: the mechanical gap as its width in GHz, and the window
+        f_m = rng.uniform(2e9, 15e9)
+        df = G_m * f_m * 1e-9
+        win = 2000 * (max(0, (5e9 - f_m) / 5e9) ** 2 + max(0, (f_m - 10e9) / 10e9) ** 2)
+        ref_ghz = (ref - G_m + 5 * max(0, 0.20 - G_m) ** 2
+                   + df - max(0, 1.6 - df) ** 2 / 1.6 - win)
+        assert close(hole.score_result(G_o, G_m, f_o, f_m, a=a), ref_ghz)
+        assert close(hole.score_result(G_o, G_m, f_o, f_m, a=a, lambda_mech_window=0.0),
+                     ref_ghz + win)
+        df2 = max(0, 2.0 - df) ** 2 / 2.0
+        assert close(hole.score_result(G_o, G_m, f_o, f_m, a=a, g_min_mech_ghz=2.0),
+                     ref_ghz + max(0, 1.6 - df) ** 2 / 1.6 - df2)
+        # other weights through the keywords
+        r2 = (abs(f_o - f_t) / 8e12) ** 8
+        ref2 = ref + 2000 * r / (1 + r) - 1.5 * r2 / (1 + r2)
+        assert close(hole.score_result(G_o, G_m, f_o, 3e9, a=a, lambda_opt_f=1.5,
+                                       opt_f_tol_hz=8e12, g_min_mech_ghz=None,
+                                       lambda_mech_window=0.0), ref2)
+        # the optical part is optical_value (the gap choice's value)
+        ref_o = G_o - 20 * max(0, 0.15 - G_o) ** 2 - 2000 * r / (1 + r) \
+            - 2000 * max(0, (f_o - ll) / ll) ** 2
+        assert close(hole.optical_value(G_o, f_o, a, g_min_opt=0.15), ref_o)
+    assert hole.score_result(float("nan"), 0.2, f_t, 8e9) == hole.FAILED_SCORE
+    # the worst plausible real cell (off target, no gaps, f_m far above the
+    # window, gap above the light line) still beats a failed cell
+    worst = hole.score_result(0.0, 0.01, 260e12, 40e9, a=400e-9)
+    assert worst == hole.REAL_SCORE_FLOOR > hole.FAILED_SCORE
+    assert hole.score_result(0.0, 0.0, 150e12, 0.0) > -2003     # off target, no gaps
+    # no mechanical gap (G_m = 0, f_m = 0) costs g_min_mech_GHz
+    assert abs(hole.score_result(0.2, 0.0, f_t, 0.0) - (0.2 - 1.6)) < 1e-12
+    # window: 0 inside 5-10 GHz, the rib's values outside, none without a gap
+    for f_m, pen in ((8e9, 0.0), (10.5e9, 5.0), (11e9, 20.0), (4.5e9, 20.0)):
+        s0 = hole.score_result(0.2, 0.25, f_t, f_m, lambda_mech_window=0.0)
+        assert abs(s0 - hole.score_result(0.2, 0.25, f_t, f_m) - pen) < 1e-9, f_m
+    assert hole.score_result(0.2, 0.0, f_t, 3e9) == hole.score_result(
+        0.2, 0.0, f_t, 3e9, lambda_mech_window=0.0)
+    assert hole.mech_gap_ghz(0.25, 5.65e9) == 0.25 * 5.65
+    # the same penalty as the rib (objective_rib.optical_terms, version 4),
+    # with this loop's height and tolerance
+    import objective_rib
+    w = dict(objective_rib.rib_score_weights(targets),
+             lambda_optical_freq=hole.LAMBDA_OPT_F,
+             optical_freq_tol_THz=hole.OPT_F_TOL_HZ * 1e-12)
+    for d_thz in (-60, -7.5, -5, -2, 0, 3, 5, 6, 40):
+        f_o = f_t + d_thz * 1e12
+        assert close(hole.optical_detune_penalty(f_o),
+                     objective_rib.optical_terms(0.3, f_o, f_t, 600e-9, w)
+                     ["pen_detune_o"], 1e-12), d_thz
+    # flat top: ~0 inside the tolerance, half at it, the full height far away
+    pen = hole.optical_detune_penalty
+    assert pen(hole.OPT_F_TARGET) == 0.0 and pen(f_t) < 1e-9
+    assert pen(f_t + 1e12) < 8.0                    # 1 THz (~8 nm): 2000/257
+    assert abs(pen(f_t - 2e12) - 1000.0) < 1e-9
+    assert abs(pen(f_t + 60e12) - 2000.0) < 1e-6
+    f1650, f1874 = 299_792_458.0 / 1650e-9, 299_792_458.0 / 1874e-9
+    assert 2000 - 0.01 < pen(f1650) <= pen(f1874) <= 2000      # flat: no tail
+    # the removed tail keys are rejected, not silently ignored
+    try:
+        hole.score_result(0.2, 0.2, f_t, 8e9, lambda_opt_f_tail=1.0)
+        raise AssertionError("lambda_opt_f_tail accepted")
+    except TypeError:
+        pass
+    # the hole gap function keeps its centre window by default; the hole loop
+    # turns it off (rel_tol=inf) and charges the detuning penalty instead
     from comsol_optics import optical_gap_tracked
     assert not optical_gap_tracked(np.array([[100e12, 120e12]])).found
+    assert optical_gap_tracked(np.array([[100e12, 120e12]]),
+                               rel_tol=float("inf")).found
     assert optical_gap_tracked(np.array([[170e12, 215e12]])).found
 
 

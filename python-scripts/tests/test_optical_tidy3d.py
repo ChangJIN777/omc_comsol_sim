@@ -1157,6 +1157,27 @@ def test_hole_comsol_loop_tidy3d_ids_and_stop():
         assert rec["status"] == "success" and rec["G_o"] > 0.2
         assert rec["optical_tidy3d_detail"]["engine"] == "tidy3d"
         assert seen["eval_id"] == rec["id"] and seen["celltype"] == "hole"
+        # rib-style scoring (score version 2): no centre window, gap_value
+        assert seen["score_version"] == rec["score_version"] == 6
+        assert rec["g_min_mech_GHz"] == 1.6
+        assert abs(rec["mechanical_gap_GHz"] - rec["G_m"] * rec["f_m_GHz"]) < 1e-9
+        assert "lambda_optical_freq_tail" not in rec
+        gp0 = Gap(f_lower=120e12, f_upper=140e12, f_center=130e12,
+                  gap_size=20e12, normalized_gap=20e12 / 130e12,
+                  lower_band=0, found=True)
+        assert abs(seen["gap_value"](gp0) - loop.optical_value(
+            gp0.normalized_gap, 130e12, g.a, g_min_opt=loop.G_MIN_OPT)) < 1e-12
+        assert rec["lambda_optical_freq"] == loop.LAMBDA_OPT_F
+        assert abs(rec["optical_freq_tol_THz"] - 2.0) < 1e-12
+        assert rec["lambda_mech_window"] == loop.LAMBDA_MECH_F == 2000.0
+        assert abs(rec["pen_detune_o"]
+                   - loop.optical_detune_penalty(192.5e12)) < 1e-12
+        # a far-off fundamental gap is kept (x_only, gap_value given)
+        gx, method = ot.score_resonances(
+            "hole", [1.0], np.array([[120e12, 140e12]]), g.a,
+            f_target=loop.OPT_F_TARGET, k_mode="x_only",
+            gap_value=seen["gap_value"])
+        assert gx.found and abs(gx.f_center - 130e12) < 1
 
         ot.run_optical_tidy3d = refuse
         model = FakeModel()
