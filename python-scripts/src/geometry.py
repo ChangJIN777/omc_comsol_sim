@@ -23,8 +23,10 @@ VARS: List[str] = ["a", "w", "hx", "hy", "t"]
 
 # Cell types. "hole" is the original elliptical-hole cell; every function below
 # defaults to it, so existing callers are unchanged. "rib" is the spine +
-# centred-rib cell of comsol/build_omc_unitcell_rib.m.
-CELLTYPES = ("hole", "rib")
+# centred-rib cell of comsol/build_omc_unitcell_rib.m. "rib2" is the
+# elliptical edge-notch cell of comsol/omc_unitcell_rib2.mph
+# (comsol/omc_mechanical_livelink_rib2.m), mechanics only.
+CELLTYPES = ("hole", "rib", "rib2")
 
 # Rib parameters in canonical order. These ARE the global parameter names of
 # comsol/omc_unitcell_rib.mph. NOTE the clash with the hole cell: for the rib,
@@ -32,6 +34,18 @@ CELLTYPES = ("hole", "rib")
 # is the thickness). The searched subset (bounds.yaml: rib.variables) keeps
 # this order, which is the order of the optimizer's u for celltype "rib".
 RIB_PARAMS: List[str] = ["a", "w", "t", "s", "th", "r1", "r2"]
+
+# Rib2 parameters in canonical order: the global parameter names of
+# comsol/omc_unitcell_rib2.mph. The SAME names as the hole cell (t = slab
+# thickness), but hx, hy describe the half-elliptical notches centred ON the
+# two side walls y = +-w/2: hy is the notch DEPTH from the wall, 2*hx the
+# notch opening at the wall. The order mirrors VARS (a, w, hx, hy, t), so a
+# searched t comes last, as for the hole cell. The searched subset
+# (bounds.yaml: rib2.variables) keeps this order = the order of u.
+RIB2_PARAMS: List[str] = ["a", "w", "hx", "hy", "t"]
+# Cell types whose parameters come from a bounds.yaml section with
+# `variables` / `fixed` / `fabrication` (the hole cell uses the top level).
+CELL_PARAMS = {"rib": RIB_PARAMS, "rib2": RIB2_PARAMS}
 
 # Cross-sections (config key `xsect`, both cell types).
 #   "rect"   vertical walls, flat underside: the slab only.
@@ -188,6 +202,20 @@ def diamond_index(path: str | None = None) -> float:
         return float(yaml.safe_load(fh)["diamond"]["refractive_index_1550nm"])
 
 
+def diamond_elastic(path: str | None = None) -> Dict[str, float]:
+    """Cubic diamond elastic constants of materials.yaml (crystal axes).
+
+    Returns {"C11_GPa", "C12_GPa", "C44_GPa", "density_kg_m3"} as floats.
+    Used by comsol_client.set_cubic_elasticity (rib2 cell).
+    """
+    with open(path or _MATERIALS) as fh:
+        d = yaml.safe_load(fh)["diamond"]
+    c = d["stiffness_GPa"]
+    return {"C11_GPa": float(c["C11"]), "C12_GPa": float(c["C12"]),
+            "C44_GPa": float(c["C44"]),
+            "density_kg_m3": float(d["density_kg_m3"])}
+
+
 def load_bounds(path: str | None = None) -> dict:
     path = path or os.path.join(_CFG_DIR, "bounds.yaml")
     with open(path) as fh:
@@ -229,10 +257,75 @@ class RibGeometry:
         return asdict(self)
 
 
+@dataclass
+class Rib2Geometry:
+    """Elliptical edge-notch cell of comsol/omc_unitcell_rib2.mph (meters).
+
+    A beam of full outer width w and thickness t with one half-elliptical
+    notch per period on EACH side wall, centred on the wall (y = +-w/2) at
+    z = 0. Field names are the template's global parameters (as_dict() is
+    sent to COMSOL as is); they are the hole cell's names, with another
+    meaning of hx and hy (see RIB2_PARAMS).
+    """
+    a: float        # period along the beam axis z [m]
+    w: float        # full outer width along y, tooth tip to tooth tip [m]
+    t: float        # slab thickness along x [m] (as the hole cell)
+    hx: float       # notch semi-axis along z; notch opening at the wall = 2*hx [m]
+    hy: float       # notch semi-axis along y = notch depth from each wall [m]
+
+    celltype = "rib2"   # class attribute (not a dataclass field, not in as_dict)
+
+    def as_dict(self) -> Dict[str, float]:
+        return asdict(self)
+
+    def derived(self) -> Dict[str, float]:
+        """Record-only quantities [m]: solid core, tooth tip, notch opening,
+        radius of curvature at the notch bottom (hx^2/hy)."""
+        return dict(core_width=self.w - 2.0 * self.hy,
+                    tooth_width=self.a - 2.0 * self.hx,
+                    notch_opening=2.0 * self.hx,
+                    notch_tip_radius=(self.hx ** 2 / self.hy if self.hy > 0
+                                      else float("inf")))
+
+
+CELL_CLASSES = {"rib": RibGeometry, "rib2": Rib2Geometry}
+
+
+def _cell_cfg(bounds: dict, celltype: str = "rib") -> dict:
+    if celltype not in bounds:
+        raise KeyError(f"bounds have no {celltype!r} section (see configs/bounds.yaml)")
+    return bounds[celltype]
+
+
 def _rib_cfg(bounds: dict) -> dict:
-    if "rib" not in bounds:
-        raise KeyError("bounds have no 'rib' section (see configs/bounds.yaml)")
-    return bounds["rib"]
+    return _cell_cfg(bounds, "rib")
+
+
+def search_vars(celltype: str, bounds: dict | None = None) -> List[str]:
+    """Names of the searched variables of a rib-like cell type (CELL_PARAMS),
+    in canonical order (= order of u).
+
+    Every parameter must appear exactly once, either under
+    <celltype>.variables ({min, max}, searched) or under <celltype>.fixed (a
+    value in meters).
+    """
+    if celltype not in CELL_PARAMS:
+        raise ValueError(f"unknown celltype {celltype!r}; expected one of "
+                         f"{tuple(CELL_PARAMS)}")
+    names_all = CELL_PARAMS[celltype]
+    bounds = bounds or load_bounds()
+    cell = _cell_cfg(bounds, celltype)
+    variables = cell.get("variables") or {}
+    fixed = cell.get("fixed") or {}
+    unknown = [n for n in list(variables) + list(fixed) if n not in names_all]
+    both = [n for n in names_all if n in variables and n in fixed]
+    missing = [n for n in names_all if n not in variables and n not in fixed]
+    if unknown or both or missing:
+        raise ValueError(
+            f"bounds {celltype!r} section: each of "
+            f"{names_all} must be in exactly one of variables/fixed "
+            f"(unknown: {unknown}, in both: {both}, missing: {missing})")
+    return [n for n in names_all if n in variables]
 
 
 def rib_search_vars(bounds: dict | None = None) -> List[str]:
@@ -241,54 +334,77 @@ def rib_search_vars(bounds: dict | None = None) -> List[str]:
     Every rib parameter must appear exactly once, either under rib.variables
     ({min, max}, searched) or under rib.fixed (a value in meters).
     """
-    bounds = bounds or load_bounds()
-    rib = _rib_cfg(bounds)
-    variables = rib.get("variables") or {}
-    fixed = rib.get("fixed") or {}
-    unknown = [n for n in list(variables) + list(fixed) if n not in RIB_PARAMS]
-    both = [n for n in RIB_PARAMS if n in variables and n in fixed]
-    missing = [n for n in RIB_PARAMS if n not in variables and n not in fixed]
-    if unknown or both or missing:
-        raise ValueError(
-            "bounds 'rib' section: each of "
-            f"{RIB_PARAMS} must be in exactly one of variables/fixed "
-            f"(unknown: {unknown}, in both: {both}, missing: {missing})")
-    return [n for n in RIB_PARAMS if n in variables]
+    return search_vars("rib", bounds)
+
+
+def with_fixed(bounds: dict, celltype: str, **values) -> dict:
+    """Copy of `bounds` with <celltype>.fixed[name] = value (meters).
+
+    For run-config overrides of a fixed parameter (rib2: fixed_t). A name
+    that is searched (under <celltype>.variables) or unknown is an error,
+    as is a value that is not a positive finite number. `bounds` itself is
+    not changed.
+    """
+    import copy
+    import math
+    if celltype not in CELL_PARAMS:
+        raise ValueError(f"unknown celltype {celltype!r}")
+    out = copy.deepcopy(bounds)
+    cell = _cell_cfg(out, celltype)
+    for name, val in values.items():
+        if name not in CELL_PARAMS[celltype]:
+            raise ValueError(f"{celltype}: unknown parameter {name!r}")
+        if name in (cell.get("variables") or {}):
+            raise ValueError(
+                f"{celltype}: {name} is searched (bounds.yaml {celltype}.variables); "
+                f"a fixed value for it would be ignored. Move {name} to "
+                f"{celltype}.fixed or drop the override.")
+        try:
+            val = float(val)
+        except (TypeError, ValueError):
+            raise ValueError(f"{celltype}: fixed {name} must be a number in "
+                             f"meters, got {val!r}")
+        if not (math.isfinite(val) and val > 0):
+            raise ValueError(f"{celltype}: fixed {name} must be > 0, got {val!r}")
+        cell.setdefault("fixed", {})
+        cell["fixed"] = dict(cell["fixed"] or {}, **{name: val})
+    return out
 
 
 def n_dim(celltype: str = "hole", bounds: dict | None = None) -> int:
     """Length of the optimizer's u for a cell type."""
     if celltype == "hole":
         return len(VARS)
-    if celltype == "rib":
-        return len(rib_search_vars(bounds))
+    if celltype in CELL_PARAMS:
+        return len(search_vars(celltype, bounds))
     raise ValueError(f"unknown celltype {celltype!r}; expected one of {CELLTYPES}")
 
 
-def _rib_phys_to_u(params: dict, bounds: dict) -> list:
-    v = _rib_cfg(bounds)["variables"]
+def _rib_phys_to_u(params: dict, bounds: dict, celltype: str = "rib") -> list:
+    v = _cell_cfg(bounds, celltype)["variables"]
     u = []
-    for name in rib_search_vars(bounds):
+    for name in search_vars(celltype, bounds):
         lo, hi = float(v[name]["min"]), float(v[name]["max"])
         val = float(params.get(name, lo))
         u.append(min(1.0, max(0.0, (val - lo) / (hi - lo))))
     return u
 
 
-def _u_to_rib_geometry(u, bounds: dict) -> RibGeometry:
-    rib = _rib_cfg(bounds)
-    names = rib_search_vars(bounds)
+def _u_to_rib_geometry(u, bounds: dict, celltype: str = "rib"):
+    cell = _cell_cfg(bounds, celltype)
+    names = search_vars(celltype, bounds)
     u = list(u)
     if len(u) != len(names):
-        raise ValueError(f"expected {len(names)} rib variables {names}, got {len(u)}")
+        raise ValueError(f"expected {len(names)} {celltype} variables {names}, "
+                         f"got {len(u)}")
     # float(): PyYAML reads an exponent without a decimal point (20e-9) as str
-    phys = {name: float(val) for name, val in (rib.get("fixed") or {}).items()}
+    phys = {name: float(val) for name, val in (cell.get("fixed") or {}).items()}
     for name, uu in zip(names, u):
-        lo = float(rib["variables"][name]["min"])
-        hi = float(rib["variables"][name]["max"])
+        lo = float(cell["variables"][name]["min"])
+        hi = float(cell["variables"][name]["max"])
         uu = min(1.0, max(0.0, float(uu)))
         phys[name] = lo + uu * (hi - lo)
-    return RibGeometry(**phys)
+    return CELL_CLASSES[celltype](**phys)
 
 
 def _check_rib_feasibility(g: RibGeometry):
@@ -320,6 +436,50 @@ def _check_rib_feasibility(g: RibGeometry):
     return (len(reasons) == 0), reasons
 
 
+def _check_rib2_feasibility(g: Rib2Geometry):
+    """Can omc_unitcell_rib2.mph BUILD this cell? (ok, reasons 'GEOM_*: ...').
+
+    The template stores explicit face numbers (Symmetry / Antisymmetry on
+    face 7, Floquet periodicity on faces 8, 9). They hold for the topology of
+    the saved model, i.e. while the notches neither meet at y = 0 (2*hy < w)
+    nor reach the periodic faces z = +-a/2 (2*hx < a). Fabrication limits
+    (min core / tooth / opening) are separate: check_fabricability.
+    """
+    nm = 1e9
+    reasons: List[str] = []
+    for name, val in g.as_dict().items():
+        if not val > 0:                       # also catches NaN
+            reasons.append(f"GEOM_NONPOSITIVE: {name} = {val*nm:.1f} nm must be > 0")
+    if reasons:
+        return False, reasons
+    if 2.0 * g.hy >= g.w:
+        reasons.append(f"GEOM_CORE_CUT: notch depths 2*hy {2*g.hy*nm:.0f} nm >= "
+                       f"width w {g.w*nm:.0f} nm (the notches cut the beam)")
+    if 2.0 * g.hx >= g.a:
+        reasons.append(f"GEOM_NOTCHES_MERGE: notch opening 2*hx {2*g.hx*nm:.0f} nm "
+                       f">= period a {g.a*nm:.0f} nm (the notch reaches z = +-a/2)")
+    return (len(reasons) == 0), reasons
+
+
+def _rib2_fab_rules(g: Rib2Geometry):
+    def ratio(num, den):
+        return num / den if den > 0 else float("inf")
+    d = g.derived()
+    return [
+        # code, description, value, threshold key, kind
+        ("FAB_MIN_CORE", "core width w - 2*hy", d["core_width"], "min_feature", "min"),
+        ("FAB_MIN_TOOTH", "tooth width a - 2*hx", d["tooth_width"], "min_feature", "min"),
+        ("FAB_MIN_NOTCH_GAP", "notch opening 2*hx", d["notch_opening"], "min_gap", "min"),
+        ("FAB_MIN_THICKNESS", "slab thickness t", g.t, "min_thickness", "min"),
+        ("FAB_MIN_TIP_RADIUS", "notch-bottom radius hx^2/hy",
+         d["notch_tip_radius"], "min_tip_radius", "min"),
+        ("FAB_ETCH_ASPECT", "etch aspect ratio t/(2*hx)",
+         ratio(g.t, d["notch_opening"]), "max_etch_aspect", "max"),
+        ("FAB_TOOTH_SLENDERNESS", "tooth slenderness hy/(a - 2*hx)",
+         ratio(g.hy, d["tooth_width"]), "max_tooth_slenderness", "max"),
+    ]
+
+
 def check_fabricability(g, bounds: dict | None = None):
     """Can the cell be FABRICATED? Returns (ok, failures); no solver needed.
 
@@ -331,9 +491,12 @@ def check_fabricability(g, bounds: dict | None = None):
     (their min_feature rule lives in check_feasibility) and always pass.
     """
     bounds = bounds or load_bounds()
-    if getattr(g, "celltype", "hole") != "rib":
+    celltype = getattr(g, "celltype", "hole")
+    if celltype not in CELL_PARAMS:
         return True, []
-    fab = _rib_cfg(bounds).get("fabrication") or {}
+    fab = _cell_cfg(bounds, celltype).get("fabrication") or {}
+    if celltype == "rib2":
+        return _apply_fab_rules(_rib2_fab_rules(g), fab)
 
     def ratio(num, den):
         return num / den if den > 0 else float("inf")
@@ -358,6 +521,12 @@ def check_fabricability(g, bounds: dict | None = None):
         ("FAB_RELEASE_WIDTH", "widest strip to undercut max(t, s)",
          max(g.t, g.s), "max_release_width", "max"),
     ]
+    return _apply_fab_rules(rules, fab)
+
+
+def _apply_fab_rules(rules, fab):
+    """(ok, failures) of rules [(code, rule, value, key, kind)] against the
+    thresholds `fab` (a missing or null threshold disables its rule)."""
     failures = []
     for code, rule, value, key, kind in rules:
         limit = fab.get(key)
@@ -387,8 +556,8 @@ def phys_to_u(params: dict, bounds: dict | None = None,
     Clips silently to [0,1] for params outside the current range.
     """
     bounds = bounds or load_bounds()
-    if celltype == "rib":
-        return _rib_phys_to_u(params, bounds)
+    if celltype in CELL_PARAMS:
+        return _rib_phys_to_u(params, bounds, celltype)
     if celltype != "hole":
         raise ValueError(f"unknown celltype {celltype!r}; expected one of {CELLTYPES}")
     v = bounds["variables"]
@@ -407,10 +576,11 @@ def u_to_geometry(u, bounds: dict | None = None, celltype: str = "hole"):
 
     celltype="rib" returns a RibGeometry instead; u then has one entry per
     searched rib variable (rib_search_vars), the rest come from rib.fixed.
+    celltype="rib2" likewise returns a Rib2Geometry (bounds.yaml rib2).
     """
     bounds = bounds or load_bounds()
-    if celltype == "rib":
-        return _u_to_rib_geometry(u, bounds)
+    if celltype in CELL_PARAMS:
+        return _u_to_rib_geometry(u, bounds, celltype)
     if celltype != "hole":
         raise ValueError(f"unknown celltype {celltype!r}; expected one of {CELLTYPES}")
     v = bounds["variables"]
@@ -452,6 +622,11 @@ def check_feasibility(g: Geometry, bounds: dict | None = None, xsect=None):
     xsect = resolve_xsect(xsect)
     if getattr(g, "celltype", "hole") == "rib":
         return _check_rib_feasibility(g)
+    if getattr(g, "celltype", "hole") == "rib2":
+        if xsect != "rect":
+            raise ValueError(f"rib2: xsect {xsect!r} is not available; there is "
+                             "no rib2 wedge template (rect only)")
+        return _check_rib2_feasibility(g)
     bounds = bounds or load_bounds()
     f = bounds["feasibility"]
     reasons: List[str] = []
@@ -488,6 +663,29 @@ def check_feasibility(g: Geometry, bounds: dict | None = None, xsect=None):
             "go through the wedge")
 
     return (len(reasons) == 0), reasons
+
+
+def rib2_outline(g, n_periods: int = 3, n_arc: int = 48):
+    """Closed top-view outline (z, y) [m] of n_periods rib2 cells, centred.
+
+    Returns two lists (z, y): the upper edge from left to right (flat at
+    y = w/2, an elliptical notch of depth hy and half-opening hx per period),
+    then the mirrored lower edge from right to left. Pure Python, for the
+    loop's drawings and the tests.
+    """
+    import math
+    z0 = -n_periods * g.a / 2.0
+    top = [(z0, g.w / 2.0)]
+    for i in range(n_periods):
+        zc = z0 + (i + 0.5) * g.a
+        for j in range(n_arc + 1):                 # notch, from -hx to +hx
+            th = math.pi * (1.0 - j / n_arc)
+            top.append((zc + g.hx * math.cos(th),
+                        g.w / 2.0 - g.hy * math.sin(th)))
+    top.append((-z0, g.w / 2.0))
+    pts = top + [(z, -y) for z, y in reversed(top)]
+    pts.append(pts[0])                             # closed
+    return [p[0] for p in pts], [p[1] for p in pts]
 
 
 def filling_fraction(g: Geometry) -> float:

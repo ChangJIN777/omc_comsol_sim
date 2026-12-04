@@ -124,6 +124,49 @@ def surrogate_bands(g, n_core=None, n_lam=6000, lam_min=0.9e-6, lam_max=2.6e-6):
     return k_frac, freq_THz, allowed
 
 
+def surrogate_band_array(g, k_frac=None, n_k=21, **kw):
+    """The surrogate dispersion resampled on a k grid, like the other engines.
+
+    Each propagating branch of surrogate_bands (a contiguous allowed run of
+    frequencies; k is monotonic along it) is one band; its frequency is
+    interpolated at every k_frac (k_z*a/pi, X at 1) inside the k range the
+    branch covers, NaN outside it (branches cut by the wavelength window).
+    Returns dict(k_frac [n_k], freqs_hz [n_k, n_bands] ascending by band, a).
+    Same coarse effective-1D model: debugging only. kw go to surrogate_bands.
+    """
+    k_grid = (np.linspace(0.0, 1.0, int(n_k)) if k_frac is None
+              else np.asarray(k_frac, dtype=float).ravel())
+    k_all, f_thz, allowed = surrogate_bands(g, **kw)
+    order = np.argsort(f_thz)               # ascending frequency
+    k_all, f_hz, allowed = k_all[order], f_thz[order] * 1e12, allowed[order]
+    bands = []
+    i, n = 0, len(f_hz)
+    while i < n:
+        if not allowed[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and allowed[j]:
+            j += 1
+        kb, fb = k_all[i:j], f_hz[i:j]
+        # an end next to a stop band is a band edge: k there is exactly 0 or 1
+        # (sampling stops just short of it); an end cut by the window is not
+        if i > 0:
+            kb, fb = np.r_[np.round(kb[0]), kb], np.r_[fb[0], fb]
+        if j < n:
+            kb, fb = np.r_[kb, np.round(kb[-1])], np.r_[fb, fb[-1]]
+        if kb.size >= 2:
+            s = np.argsort(kb)
+            kb, fb = kb[s], fb[s]
+            col = np.interp(k_grid, kb, fb)
+            col[(k_grid < kb[0]) | (k_grid > kb[-1])] = np.nan
+            bands.append(col)
+        i = j
+    freqs = (np.column_stack(bands) if bands
+             else np.full((k_grid.size, 0), np.nan))
+    return dict(k_frac=k_grid, freqs_hz=freqs, a=g.a)
+
+
 if __name__ == "__main__":
     from geometry import u_to_geometry
     g = u_to_geometry([0.5, 0.6, 0.5, 0.6])

@@ -79,7 +79,7 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
                        mech_backend="comsol", cache=None, bounds=None,
                        targets=None, on_stage=None, celltype="hole",
                        rib_options=None, tidy3d_options=None, xsect=None,
-                       verbose=True):
+                       verbose=True, bands_out=None):
     """Evaluate one normalized design vector u. Returns a result record dict.
 
     celltype="rib" evaluates the rib cell instead (objective_rib.py);
@@ -87,6 +87,10 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
     n_bands_mech, optical_study, n_k_opt, n_bands_opt, optical_rel_tol,
     rxtal_deg). For
     the hole cell, whose path below is unchanged, leave both at their defaults.
+    celltype="rib2" evaluates the elliptical edge-notch cell (mechanics only,
+    objective_rib.evaluate_rib2_candidate); rib_options then holds the keys
+    of the `rib2:` config section (objective_rib.RIB2_OPTIONS), and
+    optical_backend must be "none".
 
     tidy3d_options is the `tidy3d:` config section, used by
     optical_backend="tidy3d" only (either cell type). Without
@@ -114,6 +118,19 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
     verbose (optical_backend="tidy3d" only): False silences Tidy3D's web
     progress and the "info" sub-steps (`quiet: true` of the scripts). All
     of that output goes to stderr, never to stdout.
+
+    bands_out: optional dict, hole cell only. When given, it is filled with
+    the band structures the solves produce and the record does not keep:
+    bands_out["optical"] / ["mechanical"] = dict(k_frac [n_k] (k_z*a/pi, X
+    at 1), freqs_hz [n_k, n_bands] (Hz, NaN = no mode), a [m], sector,
+    gap (found, normalized_gap, f_lower, f_upper, f_center; Hz),
+    gap_method). A stage that did not run leaves its key out; a failure to
+    collect them is listed in bands_out["errors"], never raised. The record
+    and its id are unchanged by it (scripts/run_one.py writes it to disk).
+    With optical_backend="surrogate" it costs one more TMM sweep
+    (optical_surrogate.surrogate_band_array). Rib records carry their band
+    arrays themselves (_k_o/_freqs_o/_k_m/_freqs_m), so the rib path
+    ignores it.
     """
     def _stage(name, event, info=None):
         if on_stage is not None:
@@ -121,6 +138,20 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
 
     bounds = bounds or load_bounds()
     targets = targets or _load("targets.yaml")
+    if celltype == "rib2":
+        # elliptical edge-notch cell, mechanics only (objective_rib); it
+        # refuses any optical backend but "none" itself.
+        from objective_rib import evaluate_rib2_candidate, RIB2_OPTIONS
+        opts = dict(rib_options or {})
+        unknown = sorted(set(opts) - set(RIB2_OPTIONS))
+        if unknown:
+            raise ValueError(f"unknown rib2 option(s) {unknown}; expected a "
+                             f"subset of {list(RIB2_OPTIONS)}")
+        return evaluate_rib2_candidate(
+            u, bounds=bounds, targets=targets,
+            optical_backend=optical_backend, mech_backend=mech_backend,
+            cache=cache, on_stage=on_stage, tidy3d_options=tidy3d_options,
+            xsect=xsect, verbose=verbose, **opts)
     xsect = check_xsect_backend(xsect, optical_backend)
     if celltype == "rib":
         from objective_rib import evaluate_rib_candidate
@@ -150,6 +181,20 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
 
     if cache is not None and cid in cache:
         return cache[cid]
+
+    def _bands(stage, make):
+        # Side channel for callers that save band data (not the record).
+        # make() -> (k_frac, freqs_hz, a, gap, gap_method, sector). It can
+        # never change the evaluation: a failure only leaves the key out.
+        if bands_out is None:
+            return
+        try:
+            k_frac, freqs_hz, a, gp, method, sector = make()
+            bands_out[stage] = dict(k_frac=k_frac, freqs_hz=freqs_hz, a=a,
+                                    sector=sector, gap=_gap_dict(gp),
+                                    gap_method=method)
+        except Exception as e:
+            bands_out.setdefault("errors", []).append("%s: %r" % (stage, e))
 
     _stage("feasibility", "start")
     g = u_to_geometry(u, bounds)
@@ -181,16 +226,32 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
             from optical_surrogate import optical_gap_surrogate
             o = optical_gap_surrogate(g)
             G_o, f_o_c = o["normalized_gap"], o["center_freq_Hz"]
+
+            def _surrogate_bands():
+                from optical_surrogate import surrogate_band_array
+                sb = surrogate_band_array(g)
+                return (sb["k_frac"], sb["freqs_hz"], g.a,
+                        dict(found=o["found"], normalized_gap=G_o,
+                             f_lower=o["f_lower_Hz"], f_upper=o["f_upper_Hz"],
+                             f_center=f_o_c),
+                        "optical_gap_surrogate (largest TMM stop band)",
+                        "surrogate")
+            _bands("optical", _surrogate_bands)
         elif optical_backend == "mpb":
             from optical_mpb import run_optical_mpb
             d = run_optical_mpb(g)
             gp = gap_near_frequency(d["freqs_hz"], f_o_target)
             G_o, f_o_c = gp.normalized_gap, gp.f_center
+            _bands("optical", lambda: (d["k_frac"], d["freqs_hz"], d["a"], gp,
+                                       "gap_near_frequency", d.get("parity")))
         elif optical_backend == "comsol":
             from optical_comsol import run_optical_comsol
             d = run_optical_comsol(g, xsect=xsect)
             gp = gap_near_frequency(d["freqs_hz"], f_o_target)
             G_o, f_o_c = gp.normalized_gap, gp.f_center
+            _bands("optical", lambda: (
+                d["k_frac"], d["freqs_hz"], d["a"], gp, "gap_near_frequency",
+                "z=%s" % (d.get("z_family") or "all")))
             # per k: every returned mode and its thickness-parity fraction
             rec.update(optical_comsol_detail=dict(
                 z_family=d.get("z_family"),
@@ -206,6 +267,10 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
                                        "optical", "info", m))
             G_o, f_o_c = o["gap"].normalized_gap, o["gap"].f_center
             rec.update(o["record"])
+            _bands("optical", lambda: (
+                o["k_frac"], o["freqs_hz"], g.a, o["gap"],
+                o["record"]["optical_tidy3d_detail"].get("gap_method"),
+                "tidy3d"))
         else:
             raise ValueError(f"unknown optical_backend {optical_backend}")
     except Exception as e:  # solver failed -> record, don't crash loop
@@ -236,6 +301,9 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
                 g, template=template_path("hole", xsect, must_exist=True))
             gp = gap_near_frequency(d["freqs_hz"], f_m_target)
             G_m, f_m_c = gp.normalized_gap, gp.f_center
+            _bands("mechanical", lambda: (d["k_frac"], d["freqs_hz"], d["a"],
+                                          gp, "gap_near_frequency",
+                                          "sym"))   # study 'mech sym'
         elif mech_backend == "surrogate_stub":
             G_m, f_m_c = float("nan"), float("nan")
         else:
@@ -263,6 +331,15 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
     if cache is not None:
         cache[cid] = rec
     return rec
+
+
+def _gap_dict(gp):
+    """A bandgap.Gap (or a dict of its fields) as plain floats."""
+    get = gp.get if isinstance(gp, dict) else (lambda k: getattr(gp, k))
+    return dict(found=bool(get("found")),
+                normalized_gap=float(get("normalized_gap")),
+                f_lower=float(get("f_lower")), f_upper=float(get("f_upper")),
+                f_center=float(get("f_center")))
 
 
 def _score(G_o, G_m, f_o_c, f_m_c, f_o_t, f_m_t, targets):

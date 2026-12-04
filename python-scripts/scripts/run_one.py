@@ -17,6 +17,16 @@ redirected to a file. With `optical: tidy3d` the Tidy3D web progress (upload,
 task status and progress bars, estimated cost, download) and the engine's own
 steps (building, uploading, running, analyzing) are shown on stderr as well.
 Set `quiet: true` in the config to suppress all of it (errors remain).
+
+Besides the database record, every run writes its band structure and gaps to
+<out_dir>/<record id>/ (config key `out_dir`, default results/run_one,
+relative to python-scripts/; see src/run_outputs.py for the formats):
+  gaps.json                              always, whatever the status
+  optical_bands.npz, optical_bands.csv   when optics ran (k, every band, Hz)
+  mechanical_bands.npz, .csv             when mechanics ran
+The .npz files have the k_frac / freqs_hz keys of scripts/plot_bands.py. The
+paths are printed to stderr (unless quiet); a file that cannot be written is
+reported there and never stops the run.
 """
 import argparse
 import json
@@ -32,6 +42,7 @@ from objective import evaluate_candidate          # noqa: E402
 from geometry import n_dim                        # noqa: E402
 from database import save_result, db_path         # noqa: E402
 from cli_progress import make_stderr_reporter, _fmt_time  # noqa: E402
+from run_outputs import resolve_out_dir, run_dir_for, write_run_outputs  # noqa: E402
 
 
 _DEFAULT_CONFIG = os.path.join(os.path.dirname(__file__), "..", "configs",
@@ -44,7 +55,7 @@ def main():
                     help="Path to the YAML config (default: configs/run_one.yaml)")
     args = ap.parse_args()
 
-    with open(args.config) as fh:
+    with open(args.config, encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
 
     u = [float(x) for x in cfg["u"]]
@@ -52,15 +63,23 @@ def main():
     mech = cfg["mech"]
     quiet = cfg["quiet"]
     # Optional keys, absent from hole configs: cell type and the rib options
-    # (see configs/run_one_rib.yaml).
+    # (see configs/run_one_rib.yaml); rib2 reads its own `rib2:` section and
+    # an optional `scoring_rib2:` override (configs/run_one_rib2.yaml).
     celltype = cfg.get("celltype", "hole")
-    rib_options = cfg.get("rib") or None
+    rib_options = cfg.get("rib2" if celltype == "rib2" else "rib") or None
+    targets = None
+    if celltype == "rib2" and cfg.get("scoring_rib2"):
+        from objective import _load
+        from objective_rib import merge_scoring_rib2
+        targets = merge_scoring_rib2(_load("targets.yaml"), cfg["scoring_rib2"])
     # `tidy3d:` section, read by optical: tidy3d only (cloud opt-in and credit
     # budget; see configs/run_one_tidy3d.yaml and src/optical_tidy3d.py).
     tidy3d_options = cfg.get("tidy3d") if optical == "tidy3d" else None
     # Cross-section: rect (default) | wedge. Selects the COMSOL template and
     # the Tidy3D geometry; rect keeps only thickness-even optical modes.
     xsect = cfg.get("xsect")
+    # Optional: root of the per-run band/gap folders (absent = results/run_one).
+    out_root = resolve_out_dir(cfg.get("out_dir"))
 
     if celltype == "hole":
         if len(u) not in (4, 5):
@@ -71,11 +90,14 @@ def main():
 
     on_stage = None if quiet else make_stderr_reporter()
 
+    # band arrays the hole record does not keep (rib records hold their own)
+    bands = {}
     rec = evaluate_candidate(u, optical_backend=optical,
                              mech_backend=mech, on_stage=on_stage,
                              celltype=celltype, rib_options=rib_options,
                              tidy3d_options=tidy3d_options, xsect=xsect,
-                             verbose=not quiet)
+                             verbose=not quiet, bands_out=bands,
+                             targets=targets)
 
     if not quiet:
         t0 = time.time()
@@ -83,6 +105,21 @@ def main():
     save_result(rec, db_path(celltype))
     if not quiet:
         print(f"[saving] writing result record ... done ({_fmt_time(time.time()-t0)})",
+              file=sys.stderr)
+
+    # band structure + gap files; the record is saved already, so nothing
+    # here may stop the run
+    try:
+        paths, errors = write_run_outputs(rec, run_dir_for(out_root, rec), bands)
+    except Exception as e:  # pragma: no cover - write_run_outputs catches its own
+        paths, errors = [], [repr(e)]
+    if not quiet:
+        for p in paths:
+            print(f"[saving] {p}", file=sys.stderr)
+    for err in bands.get("errors", []):
+        print(f"[saving] WARNING: band data not collected: {err}", file=sys.stderr)
+    for err in errors:
+        print(f"[saving] WARNING: band/gap file not written: {err}",
               file=sys.stderr)
 
     print(json.dumps(rec, indent=2))

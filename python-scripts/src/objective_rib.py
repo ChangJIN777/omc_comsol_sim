@@ -37,6 +37,11 @@ Optical: MPB and the TMM surrogate model the hole cell only and are refused.
             takes n_k_opt simulations per cell unless tidy3d.n_k says
             otherwise; n_bands_opt is not used. See optical_tidy3d.py for the
             geometry / polarization mapping and its limits.
+
+The rib2 cell (elliptical edge notches, comsol/omc_unitcell_rib2.mph) is
+evaluated by evaluate_rib2_candidate at the end of this module: mechanics
+only, its own score (rib2_score), ids and sentinels. Nothing above is shared
+with it except the gap search, so rib records and ids are unchanged.
 """
 from __future__ import annotations
 
@@ -588,3 +593,288 @@ def rib_score(G_o, f_o_c, opt_found, G_m, f_m_c, mech_found, *, a, f_o_target,
         terms.update(m)
         any_gap = True
     return (float(score) if any_gap else 0.0), terms
+
+
+# =============================================================================
+# rib2: elliptical edge-notch cell (comsol/omc_unitcell_rib2.mph), MECHANICS ONLY
+# =============================================================================
+# Template built by comsol/omc_mechanical_livelink_rib2.m: y >= 0 half beam
+# (full width w, thickness t) with a half-elliptical notch (semi-axes hx along
+# z, hy along y) centred on the side wall, Solid Mechanics only, studies
+# 'mech sym' (y-even) and 'mech antisym' (y-odd). The template is saved with
+# an ISOTROPIC diamond; every COMSOL solve here first writes the cubic tensor
+# of configs/materials.yaml into the loaded model
+# (comsol_client.set_cubic_elasticity, elastic="cubic"), so the result does
+# not depend on how the .mph was saved, and records say so (elastic_model).
+#
+# Score (rib2_score, score_name "rib2-v1"; weights: targets.yaml scoring_rib2):
+#   df = G_m * f_m [GHz]  (width of the scored gap)
+#   S  = df - max(0, g_min - df)^2 / g_min
+#        - lmw * (max(0, (f_lo - f_m)/f_lo)^2 + max(0, (f_m - f_hi)/f_hi)^2)
+#   window term only when a gap was found; no gap: S = -g_min.
+#   S is floored at RIB2_REAL_SCORE_FLOOR (the raw value is kept as score_raw).
+# Sentinels (never produced by the formula): RIB2_INFEASIBLE_SCORE for
+# "infeasible" / "unfabricable", RIB2_FAILED_SCORE for "mech_failed" and for
+# "no_solver" (mech: surrogate_stub, nothing solved). As the hole score v6.
+RIB2_SCORE_VERSION = 1
+RIB2_SCORE_NAME = "rib2-v1"
+RIB2_INFEASIBLE_SCORE = -10000.0
+RIB2_FAILED_SCORE = -9500.0
+RIB2_REAL_SCORE_FLOOR = -9000.0
+RIB2_SCORING_DEFAULTS = dict(g_min_mech_GHz=1.6, mech_window_GHz=(5.0, 10.0),
+                             lambda_mech_window=2000.0)
+# Keys of the `rib2:` run-config section (keyword options of
+# evaluate_rib2_candidate). Anything else there is an error.
+RIB2_OPTIONS = ("mech_gap_mode", "n_k", "n_bands_mech", "rxtal_deg", "fixed_t")
+RIB2_ID_PREFIX = "rib2_"
+
+
+def merge_scoring_rib2(targets, override=None) -> dict:
+    """targets with its `scoring_rib2` block updated by `override` (a run
+    config's own scoring_rib2), as a new dict; `targets` is not changed."""
+    out = dict(targets)
+    if override:
+        out["scoring_rib2"] = dict(targets.get("scoring_rib2") or {}, **override)
+    return out
+
+
+def rib2_score_weights(targets) -> dict:
+    """Every number of the rib2 score, from targets.yaml `scoring_rib2`
+    (RIB2_SCORING_DEFAULTS for missing keys), plus the floor. Recorded as
+    score_weights; warm starts use records with equal weights only."""
+    s = dict(RIB2_SCORING_DEFAULTS, **(targets.get("scoring_rib2") or {}))
+    unknown = sorted(set(s) - set(RIB2_SCORING_DEFAULTS))
+    if unknown:
+        raise ValueError(f"unknown key(s) under `scoring_rib2`: {unknown}; "
+                         f"expected a subset of {sorted(RIB2_SCORING_DEFAULTS)}")
+    lo, hi = (float(x) for x in s["mech_window_GHz"])
+    if not 0 < lo < hi:
+        raise ValueError(f"scoring_rib2.mech_window_GHz must be 0 < low < high, "
+                         f"got {s['mech_window_GHz']}")
+    g_min = float(s["g_min_mech_GHz"])
+    if not g_min > 0:
+        raise ValueError(f"scoring_rib2.g_min_mech_GHz must be > 0, got {g_min}")
+    lmw = float(s["lambda_mech_window"])
+    if not lmw >= 0:
+        raise ValueError(f"scoring_rib2.lambda_mech_window must be >= 0, got {lmw}")
+    return dict(g_min_mech_GHz=g_min, mech_window_GHz=[lo, hi],
+                lambda_mech_window=lmw, real_score_floor=RIB2_REAL_SCORE_FLOOR)
+
+
+def rib2_score(G_m, f_m_c, found, weights):
+    """Rib2 score (rib2-v1) of a mechanical gap. Returns (score, terms).
+
+    G_m: normalized gap (f_upper - f_lower)/f_m_c; f_m_c: its centre [Hz];
+    found: a gap was found (else G_m is 0 and f_m_c is ignored).
+      df          = G_m * f_m_c * 1e-9                       [GHz]
+      pen_size_m  = max(0, g_min - df)^2 / g_min
+      pen_window_m= lmw * (max(0, (f_lo - f_m_c)/f_lo)^2
+                         + max(0, (f_m_c - f_hi)/f_hi)^2)    (found only)
+      S           = max(floor, df - pen_size_m - pen_window_m)
+    terms: mechanical_gap_GHz, pen_size_m, pen_window_m, score_raw.
+    """
+    g_min = weights["g_min_mech_GHz"]
+    f_lo, f_hi = (x * 1e9 for x in weights["mech_window_GHz"])
+    ok = bool(found) and G_m == G_m and f_m_c == f_m_c and f_m_c > 0
+    df = float(G_m) * float(f_m_c) * 1e-9 if ok else 0.0
+    pen_size = max(0.0, g_min - df) ** 2 / g_min
+    pen_window = 0.0
+    if ok and df > 0:
+        pen_window = weights["lambda_mech_window"] * (
+            max(0.0, (f_lo - f_m_c) / f_lo) ** 2
+            + max(0.0, (f_m_c - f_hi) / f_hi) ** 2)
+    raw = df - pen_size - pen_window
+    score = max(weights.get("real_score_floor", RIB2_REAL_SCORE_FLOOR), raw)
+    return float(score), dict(mechanical_gap_GHz=float(df),
+                              pen_size_m=float(pen_size),
+                              pen_window_m=float(pen_window),
+                              score_raw=float(raw))
+
+
+def rib2_elastic_model(rxtal=0.0, constants=None) -> dict:
+    """The `elastic_model` entry of a rib2 record (what the solve used)."""
+    if constants is None:
+        from geometry import diamond_elastic
+        constants = diamond_elastic()
+    return dict(kind="cubic",
+                C11_GPa=float(constants["C11_GPa"]),
+                C12_GPa=float(constants["C12_GPa"]),
+                C44_GPa=float(constants["C44_GPa"]),
+                density_kg_m3=float(constants["density_kg_m3"]),
+                rxtal_deg=float(rxtal),
+                source="configs/materials.yaml, written into the loaded "
+                       "template at run time (comsol_client.set_cubic_elasticity)")
+
+
+def _rib2_elastic_tag(em) -> str:
+    return (f"elastic=cubic:{em['C11_GPa']:g}/{em['C12_GPa']:g}/"
+            f"{em['C44_GPa']:g}/{em['density_kg_m3']:g}")
+
+
+def rib2_id(params, settings) -> str:
+    """'rib2_' + 12 hex of the PHYSICAL geometry (nm, 3 decimals, canonical
+    order, t included) and the settings tuple. Bounds-independent, and never
+    equal to a hole / rib id ('cand_...')."""
+    from geometry import RIB2_PARAMS
+    geo = [round(float(params[n]) * 1e9, 3) for n in RIB2_PARAMS]
+    key = json.dumps(["rib2"] + geo + list(settings))
+    return RIB2_ID_PREFIX + hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def rib2_template():
+    """Path of the rib2 template, checked to exist and to BE the rib2 model
+    (comsol_client.require_template_kind)."""
+    from comsol_client import template_path, require_template_kind
+    return require_template_kind(template_path("rib2", "rect", must_exist=True),
+                                 "rib2")
+
+
+def evaluate_rib2_candidate(u, *, bounds, targets, optical_backend="none",
+                            mech_backend="comsol", cache=None, on_stage=None,
+                            mech_gap_mode="complete", n_k=15, n_bands_mech=12,
+                            rxtal_deg=0.0, fixed_t=None, xsect=None,
+                            tidy3d_options=None, verbose=True):
+    """Evaluate one normalized rib2 design vector u (mechanics only).
+
+    u: one entry per searched variable of bounds.yaml rib2.variables
+    (geometry.search_vars("rib2")). fixed_t: slab thickness [m] for this run,
+    overriding bounds.yaml rib2.fixed.t (None = that value); an error if t is
+    searched. The thickness is in params, so in the id.
+
+    optical_backend must be "none" (no optical model of this template);
+    xsect must be rect (or None). mech_gap_mode: "complete" (default, both
+    studies, no mode of either y parity), "sym" or "antisym". n_bands_mech:
+    modes kept per study and k (the template returns 12 around 8 GHz).
+    rxtal_deg: 0 or 45 (crystal rotation about the slab normal x).
+
+    Record: the keys of a rib record (optical keys None / "none") plus
+    fixed_t, geometry_derived, elastic_model, template, mechanical_gap_GHz,
+    score_name, score_raw. Statuses and scores: infeasible / unfabricable
+    -10000, mech_failed and no_solver -9500, success rib2_score (>= -9000).
+    """
+    def _stage(name, event, info=None):
+        if on_stage is not None:
+            on_stage(name, event, info)
+
+    if optical_backend not in (None, "none"):
+        raise ValueError(
+            f"rib2 is mechanics-only: optical backend {optical_backend!r} is not "
+            "available (the rib2 template has no optical physics); set "
+            "`optical: none`")
+    if tidy3d_options:
+        raise ValueError("rib2 is mechanics-only: remove the `tidy3d:` section")
+    if xsect not in (None, "rect"):
+        raise ValueError(f"rib2: xsect {xsect!r} is not available (rect only)")
+    if mech_backend not in MECH_BACKENDS:
+        raise ValueError(f"unknown mech_backend {mech_backend!r}; "
+                         f"use one of {MECH_BACKENDS}")
+    if mech_gap_mode not in MECH_GAP_MODES:
+        raise ValueError(f"unknown mech_gap_mode {mech_gap_mode!r}; "
+                         f"use one of {sorted(MECH_GAP_MODES)}")
+    n_k, n_bands_mech = int(n_k), int(n_bands_mech)
+    if n_k < 2 or n_bands_mech < 1:
+        raise ValueError(f"rib2: n_k must be >= 2 and n_bands_mech >= 1, got "
+                         f"{n_k}, {n_bands_mech}")
+    rxtal = resolve_rxtal(rxtal_deg)
+    weights = rib2_score_weights(targets)
+    elastic = rib2_elastic_model(rxtal)
+
+    if fixed_t is not None:
+        from geometry import with_fixed
+        bounds = with_fixed(bounds, "rib2", t=fixed_t)
+    g = u_to_geometry(u, bounds, celltype="rib2")
+    params = g.as_dict()
+
+    id_key = ("none", mech_backend, mech_gap_mode, n_k, n_bands_mech,
+              _rib2_elastic_tag(elastic))
+    if rxtal != 0.0:
+        id_key += (f"rxtal={rxtal:g}",)
+    id_key += (f"score={RIB2_SCORE_NAME}",)
+    cid = rib2_id(params, id_key)
+    if cache is not None and cid in cache:
+        return cache[cid]
+
+    def _finish(rec):
+        if cache is not None:
+            cache[cid] = rec
+        return rec
+
+    _stage("feasibility", "start")
+    from comsol_client import TEMPLATES
+    rec = dict(id=cid, u=[float(x) for x in u], params=params,
+               celltype="rib2",
+               optical_backend="none", mech_backend=mech_backend,
+               optical_engine="none", xsect="rect", optical_index=None,
+               optical_z_symmetry=z_mirror_symmetric("rect"),
+               status="pending", reasons=[],
+               mech_gap_mode=mech_gap_mode, n_k=n_k, n_bands_mech=n_bands_mech,
+               fixed_t=float(g.t), rxtal_deg=rxtal,
+               geometry_derived=g.derived(),
+               elastic_model=(elastic if mech_backend == "comsol" else None),
+               template=(TEMPLATES[("rib2", "rect")]
+                         if mech_backend == "comsol" else None),
+               score_version=RIB2_SCORE_VERSION, score_name=RIB2_SCORE_NAME,
+               score_weights=weights,
+               optical_gap=None, optical_center_frequency=None)
+
+    def _sentinel(status, score, **extra):
+        rec.update(status=status, score=float(score), mechanical_gap=0.0,
+                   mechanical_center_frequency=0.0, mechanical_gap_GHz=0.0,
+                   **extra)
+        return _finish(rec)
+
+    ok, reasons = check_feasibility(g, bounds, "rect")
+    if not ok:
+        _stage("feasibility", "fail", reasons)
+        return _sentinel("infeasible", RIB2_INFEASIBLE_SCORE, reasons=reasons)
+    ok, failures = check_fabricability(g, bounds)
+    if not ok:
+        reasons = [fab_failure_text(f) for f in failures]
+        _stage("feasibility", "fail", reasons)
+        return _sentinel("unfabricable", RIB2_INFEASIBLE_SCORE, reasons=reasons,
+                         fab_failures=failures)
+    _stage("feasibility", "done")
+    _stage("optical", "skip", "none")
+
+    if mech_backend == "surrogate_stub":
+        _stage("mechanical", "skip", mech_backend)
+        return _sentinel("no_solver", RIB2_FAILED_SCORE)
+
+    f_m_target = targets["mechanical"]["target_frequency_GHz"] * 1e9
+    sectors = MECH_GAP_MODES[mech_gap_mode]
+    _stage("mechanical", "start", f"{mech_backend}, {mech_gap_mode}, cubic")
+    try:
+        from acoustic_comsol import run_mechanical_comsol
+        template = rib2_template()
+        bands, k_frac = {}, None
+        for sector in sectors:
+            d = run_mechanical_comsol(
+                g, n_k=n_k, n_bands=n_bands_mech, template=template,
+                study=MECH_STUDIES[sector], rxtal_deg=rxtal, elastic="cubic")
+            bands[sector] = np.asarray(d["freqs_hz"], dtype=float)
+            k_frac = d["k_frac"]
+        gaps = {sector: interval_gap([bands[sector]], f_m_target)
+                for sector in sectors}
+        if mech_gap_mode == "complete":
+            gaps["complete"] = interval_gap(
+                [bands[sector] for sector in sectors], f_m_target)
+        window = trusted_window([bands[sector] for sector in sectors])
+        gp = gaps[mech_gap_mode]
+        G_m, f_m_c, found = gp.normalized_gap, gp.f_center, bool(gp.found)
+        rec.update(
+            mech_gaps={name: _gap_to_dict(x) for name, x in gaps.items()},
+            mech_trusted_window_Hz=[_num(window[0]), _num(window[1])],
+            _k_m=[float(x) for x in k_frac],
+            _freqs_m={sector: _bands_to_list(b) for sector, b in bands.items()})
+    except Exception as e:
+        _stage("mechanical", "fail", str(e))
+        return _sentinel("mech_failed", RIB2_FAILED_SCORE, error=str(e))
+    _stage("mechanical", "done")
+
+    _stage("score", "start")
+    score, terms = rib2_score(G_m, f_m_c, found, weights)
+    rec.update(status="success", mechanical_gap=_num(G_m),
+               mechanical_center_frequency=(_num(f_m_c) if found else 0.0),
+               score=score, **terms)
+    _stage("score", "done")
+    return _finish(rec)

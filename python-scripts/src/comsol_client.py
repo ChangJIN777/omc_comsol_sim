@@ -119,15 +119,20 @@ def release_client() -> bool:
 #                         omc_unitcell.mph is isotropic too.)
 #   omc_unitcell_rib.mph        build_omc_unitcell_rib()        (rectangular)
 #   omc_unitcell_rib_wedge.mph  build_omc_unitcell_rib('wedge') (see BUILD)
+#   omc_unitcell_rib2.mph       comsol/omc_mechanical_livelink_rib2.m: the
+#                               elliptical edge-notch cell, mechanics only
+#                               (isotropic as saved; the pipeline sets the
+#                               cubic tensor at run time, set_cubic_elasticity)
 _COMSOL_DIR = os.path.join(os.path.dirname(__file__), "..", "comsol")
 TEMPLATES = {
     ("hole", "rect"): "omc_unitcell.mph",
     ("hole", "wedge"): "omc_unitcell_iso.mph",
     ("rib", "rect"): "omc_unitcell_rib.mph",
     ("rib", "wedge"): "omc_unitcell_rib_wedge.mph",
+    ("rib2", "rect"): "omc_unitcell_rib2.mph",
 }
 # The hole loop scripts/run_opt_comsol.py has always used the wedge template.
-LEGACY_XSECT = {"hole": "wedge", "rib": "rect"}
+LEGACY_XSECT = {"hole": "wedge", "rib": "rect", "rib2": "rect"}
 # How to get a missing template.
 BUILD = {
     ("hole", "rect"): "build it in the COMSOL GUI (comsol/README_template.md)",
@@ -137,9 +142,51 @@ BUILD = {
                      "build_omc_unitcell_rib();",
     ("rib", "wedge"): "in MATLAB with LiveLink: cd python-scripts/comsol; "
                       "build_omc_unitcell_rib('wedge');",
+    ("rib2", "rect"): "in MATLAB with LiveLink: cd python-scripts/comsol; "
+                      "model = omc_mechanical_livelink_rib2(); "
+                      "mphsave(model, fullfile(pwd, 'omc_unitcell_rib2.mph'));",
 }
 # Name of the slab-thickness parameter in the templates of each cell type.
-THICKNESS_PARAM = {"hole": "t", "rib": "th"}
+THICKNESS_PARAM = {"hole": "t", "rib": "th", "rib2": "t"}
+
+# Identity of a template, for the cell types whose parameter names do not
+# tell it apart: the rib2 geometry has the hole cell's names (a, w, t, hx,
+# hy), so set_geometry would accept it on a hole template, and the reverse.
+# The rib2 builder labels the model 'omc_unitcell_rib2.mph'; that string is
+# in the dmodel.xml / smodel.json of the rib2 template and of no other.
+TEMPLATE_MARKERS = {"rib2": "omc_unitcell_rib2"}
+
+
+def template_is_kind(path: str, celltype: str) -> bool:
+    """Is the .mph at `path` the template of `celltype` (TEMPLATE_MARKERS)?
+
+    Strict, unlike _template_mentions: a file that cannot be read, or has
+    neither model entry, is NOT the template. A cell type without a marker
+    gives True.
+    """
+    word = TEMPLATE_MARKERS.get(celltype)
+    if word is None:
+        return True
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = [n for n in ("dmodel.xml", "smodel.json")
+                     if n in z.namelist()]
+            return any(word.encode() in z.read(n) for n in names)
+    except Exception:
+        return False
+
+
+def require_template_kind(path: str, celltype: str) -> str:
+    """Return `path`, or raise if it is not the template of `celltype`."""
+    if not template_is_kind(path, celltype):
+        build = BUILD.get((celltype, "rect"), "")
+        raise RuntimeError(
+            f"{path} is not the {celltype} template: its model description "
+            f"does not contain {TEMPLATE_MARKERS[celltype]!r} (the model label "
+            f"set by its builder). A hole template here would accept the "
+            f"{celltype} parameters and solve the wrong cell. To get it: {build}")
+    return path
 
 
 def template_path(celltype: str = "hole", xsect: str = "rect",
@@ -325,6 +372,87 @@ def set_diamond_index(model, n=None) -> float:
             f"template ({type(e).__name__}: {e}); refusing to solve optics "
             "with the template's own value") from e
     return n
+
+
+# Cubic (anisotropic) diamond elasticity set at run time (rib2 cell). The
+# rib2 template is saved with an isotropic diamond (E = 1050 GPa, nu = 0.1)
+# and .mph files are not committed, so the pipeline writes the cubic tensor
+# of configs/materials.yaml into the loaded model before every mechanical
+# solve, the same definition as comsol/build_omc_unitcell_rib.m: global
+# parameters C11, C12, C44 (and rxt, Cani, dCrot, gCrot for the crystal
+# rotation about the slab normal x), an "Anisotropic, Voigt notation" group
+# on the diamond material, and the linear elastic material lemm1 of the
+# Solid Mechanics interface switched to Anisotropic / Voigt / from material.
+# Frame of rib and rib2 alike: beam z, width y, thickness x.
+CUBIC_DVO = ['C11',
+             'C12', 'C11-dCrot',
+             'C12', 'C12+dCrot', 'C11-dCrot',
+             '0', 'gCrot', '-gCrot', 'C44+dCrot',
+             '0', '0', '0', '0', 'C44',
+             '0', '0', '0', '0', '0', 'C44']
+CUBIC_DERIVED = (("Cani", "C11-C12-2*C44"),
+                 ("dCrot", "Cani/2*sin(2*rxt)^2"),
+                 ("gCrot", "Cani/4*sin(4*rxt)"))
+
+
+def _jstrings(values):
+    """An explicit Java String[] when jpype runs (as MPh does), else a list."""
+    values = [str(v) for v in values]
+    try:
+        from jpype import JArray, JString
+        return JArray(JString)(values)
+    except Exception:
+        return values
+
+
+def set_cubic_elasticity(model, constants=None) -> dict:
+    """Make the diamond of a loaded template cubic-anisotropic; returns the
+    constants used ({"C11_GPa", "C12_GPa", "C44_GPa", "density_kg_m3"}).
+
+    constants=None reads configs/materials.yaml (geometry.diamond_elastic).
+    Idempotent: safe on every solve of the shared model, and on a template
+    already saved with the cubic tensor (rib builder, or a rib2 template
+    re-saved from the updated omc_mechanical_livelink_rib2.m): C11, C12, C44
+    and the density are overwritten with the configured values, the derived
+    parameters are (re)defined, and an existing rotation rxt is kept (it is
+    set by set_crystal_rotation, called after this). Raises RuntimeError if
+    any step fails: an isotropic solve must never be recorded as cubic.
+    """
+    if constants is None:
+        from geometry import diamond_elastic
+        constants = diamond_elastic()
+    c = {k: float(constants[k]) for k in
+         ("C11_GPa", "C12_GPa", "C44_GPa", "density_kg_m3")}
+    try:
+        model.parameter("C11", f"{c['C11_GPa']!r}[GPa]")
+        model.parameter("C12", f"{c['C12_GPa']!r}[GPa]")
+        model.parameter("C44", f"{c['C44_GPa']!r}[GPa]")
+        if RXTAL_PARAM not in set(model.parameters()):
+            model.parameter(RXTAL_PARAM, "0[deg]")
+        for name, expr in CUBIC_DERIVED:
+            model.parameter(name, expr)
+        comp = model.java.component("comp1")
+        tags = [str(t) for t in comp.material().tags()]
+        diamond = [t for t in tags
+                   if str(comp.material(t).label()).lower().startswith("diamond")]
+        mat = comp.material(diamond[0] if diamond else "mat1")
+        groups = [str(t) for t in mat.propertyGroup().tags()]
+        if "AnisotropicVoGrp" not in groups:
+            mat.propertyGroup().create("AnisotropicVoGrp",
+                                       "Anisotropic, Voigt notation")
+        mat.propertyGroup("AnisotropicVoGrp").set("DVo", _jstrings(CUBIC_DVO))
+        mat.propertyGroup("def").set("density",
+                                     f"{c['density_kg_m3']!r}[kg/m^3]")
+        lemm = comp.physics("solid").feature("lemm1")
+        lemm.set("SolidModel", "Anisotropic")
+        lemm.set("AnisotropicOption", "AnisotropicVo")
+        lemm.set("DVo_mat", "from_mat")
+    except Exception as e:
+        raise RuntimeError(
+            "could not set the cubic diamond elasticity on the COMSOL template "
+            f"({type(e).__name__}: {e}); refusing to solve with the template's "
+            "own (isotropic) material") from e
+    return c
 
 
 def set_geometry(model, g) -> None:

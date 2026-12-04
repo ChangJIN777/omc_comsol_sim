@@ -1,0 +1,60 @@
+# scripts/run_opt_comsol.py config for the RIB2 cell: a beam with
+# half-elliptical notches centred on both side walls, template
+# comsol/omc_unitcell_rib2.mph (comsol/omc_mechanical_livelink_rib2.m).
+# MECHANICS ONLY, complete mechanical gap, cubic diamond.
+#   python scripts/run_opt_comsol.py --config configs/run_opt_comsol_rib2.yaml
+# `celltype: rib2` sends the run to scripts/run_opt_comsol_rib.py (main_rib2).
+# Characterize the best cell again, alone:
+#   python scripts/run_opt_comsol_rib.py --config configs/run_opt_comsol_rib2.yaml --characterize
+celltype: rib2
+
+# ---- Iteration budget ----------------------------------------------------------
+# 4 searched variables (bounds.yaml rib2.variables: a, w, hx, hy; t fixed):
+# about 3 per dimension of space-filling trials, about 20 per dimension in total.
+n_init: 12               # space-filling trials before TPE
+n_iter: 80               # total iterations (including n_init)
+backend: optuna          # auto | random | optuna
+
+optical: none            # must be none (any other value is an error for rib2)
+mech: comsol             # comsol | surrogate_stub (no solve, score -9500)
+xsect: rect              # rect only (no rib2 wedge template)
+
+rib2:
+  mech_gap_mode: complete   # complete gap (mech sym + mech antisym, two solves
+                            # per k) | sym | antisym
+  n_k: 9                    # mechanical k-points, Gamma -> X
+  n_bands_mech: 12          # = neigs of the template's mechanical studies
+  rxtal_deg: 0              # 0 (beam along <100>) | 45 (<110>)
+  fixed_t: 0.25e-6          # slab thickness [m]; overrides bounds.yaml
+                            # rib2.fixed.t. Part of every record and id; the
+                            # warm start and the characterization use records
+                            # of this thickness only (within 0.5 nm).
+
+# ---- Scoring (rib2-v1; src/objective_rib.rib2_score) --------------------------
+#   df = G_m * f_m              complete-gap width [GHz]
+#   S  = df - max(0, g_min - df)^2 / g_min
+#        - lambda_mech_window * (max(0, (f_lo - f_m)/f_lo)^2 + max(0, (f_m - f_hi)/f_hi)^2)
+#   window term only when a gap exists; no gap: S = -g_min.
+# Sentinels rank BELOW every real score (as hole score version 6):
+#   infeasible / unfabricable -10000, failed -9500, real scores floored at -9000
+#   (score_raw keeps the unfloored value).
+# Defaults: targets.yaml `scoring_rib2`. A block here overrides them for this
+# run; the weights are stored in every record (score_weights), and the warm
+# start only uses records with the same weights.
+# scoring_rib2:
+#   g_min_mech_GHz: 1.6
+#   mech_window_GHz: [5.0, 10.0]
+#   lambda_mech_window: 2000.0
+
+# ---- Outputs (all separate from the hole and rib campaigns) --------------------
+out_fig: "results/figures_rib2/opt_progress_rib2.png"
+out_json: "results/opt_results_rib2.json"
+progress_file: "results/progress_rib2.txt"   # summary after every evaluation (tail it)
+db_path: "results/runs_rib2.sqlite3"         # default; env OMC_DB_PATH_RIB2 also works
+# Characterization of the best cell (mechanics, n_k 21) goes next to out_fig:
+# best_rib2_characterization.png, best_rib2_char_data.npz, char_log_rib2.txt
+
+# ---- Exploration / resume ------------------------------------------------------
+explore_every: 8          # random point every N iterations (Optuna only; 0 = off)
+fresh_start: false        # true: back up out_json to .bak and ignore it
+skip_characterization: false

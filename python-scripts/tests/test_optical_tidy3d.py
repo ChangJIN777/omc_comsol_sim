@@ -1734,7 +1734,8 @@ def _run_one_subprocess(tmp, quiet=False, **tidy):
     if os.path.exists(state):
         os.remove(state)
     cfg = dict(u=HOLE_U, optical="tidy3d", mech="surrogate_stub", quiet=quiet,
-               tidy3d=dict(results_dir=os.path.join(tmp, "td"), **tidy))
+               tidy3d=dict(results_dir=os.path.join(tmp, "td"), **tidy),
+               out_dir=os.path.join(tmp, "run_one"))   # band/gap files
     path = os.path.join(tmp, "run_one.yaml")
     with open(path, "w") as fh:
         yaml.safe_dump(cfg, fh)
