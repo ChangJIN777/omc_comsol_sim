@@ -1,0 +1,61 @@
+# scripts/run_one.py config for the RIB2 cell: a beam with half-elliptical
+# notches centred on both side walls, template comsol/omc_unitcell_rib2.mph
+# (from comsol/omc_mechanical_livelink_rib2.m). MECHANICS ONLY.
+#   python scripts/run_one.py --config configs/run_one_rib2.yaml
+#
+# Result: results/runs_rib2.sqlite3 (env OMC_DB_PATH_RIB2), record id
+# "rib2_<12 hex>" (hash of the physical geometry, t included, and the
+# settings), so it never replaces a hole or rib record, nor a rib2 record of
+# another thickness. Band/gap files: results/run_one/<id>/ (gaps.json,
+# mechanical_bands.npz / .csv with the sym and antisym bands and every gap).
+#
+# Elasticity: CUBIC diamond (configs/materials.yaml C11/C12/C44, density),
+# written into the loaded template before every solve
+# (comsol_client.set_cubic_elasticity), whatever the saved .mph holds.
+# Recorded as elastic_model; part of the id.
+celltype: rib2
+
+# One value per searched rib2 variable (bounds.yaml rib2.variables), order
+# a, w, hx, hy. With the bounds a 300-750, w 500-1500, hx 40-300, hy 50-500 nm
+# these give the template's own cell: a/w/hx/hy = 500/700/150/250 nm
+# (core w - 2*hy = 200 nm, tooth a - 2*hx = 200 nm). t is fixed (below).
+u: [0.444444, 0.2, 0.423077, 0.444444]
+
+optical: none            # must be none: rib2 has no optical model (any other
+                         # value is an error)
+mech: comsol             # comsol | surrogate_stub (no solve; status no_solver,
+                         # score -9500; loop debugging only)
+
+xsect: rect              # rect only: there is no rib2 wedge template
+
+rib2:
+  mech_gap_mode: complete   # complete gap: mech sym + mech antisym, two solves
+                            # per k (| sym | antisym). The record keeps the gap
+                            # of every solved sector (mech_gaps).
+  n_k: 15                   # mechanical k-points, Gamma -> X
+  n_bands_mech: 12          # = eigenfrequencies per mechanical study in the
+                            # template (neigs 12, around 8 GHz). More than 12
+                            # only adds NaN columns. Check mech_trusted_window_Hz
+                            # in the record: if it does not cover the gap
+                            # region, the template's neigs must be raised.
+  rxtal_deg: 0              # crystal rotation about the slab normal: 0 (beam
+                            # along <100>) or 45 (<110>)
+  fixed_t: 0.25e-6          # slab thickness [m]; overrides bounds.yaml
+                            # rib2.fixed.t (250 nm). Remove the key to use that.
+                            # In the record (params.t, fixed_t) and in the id.
+                            # The saved template has 220 nm: 0.22e-6 reproduces
+                            # it exactly.
+
+# Optional per-run override of targets.yaml `scoring_rib2`, recorded in the
+# record's score_weights. Leave it out so run_one and the loop score alike.
+#   S = df - max(0, g_min - df)^2/g_min - lambda_mech_window * window^2
+#   df = complete-gap width [GHz]; see targets.yaml.
+# scoring_rib2:
+#   g_min_mech_GHz: 1.6
+#   mech_window_GHz: [5.0, 10.0]
+#   lambda_mech_window: 2000.0
+
+# Band structure + gap files (optional key; absent = results/run_one):
+# out_dir: results/run_one
+
+quiet: false

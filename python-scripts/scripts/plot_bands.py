@@ -11,7 +11,8 @@ Two input modes, selected by the `kind` key:
   (A) From a saved band array (any backend dumps freqs [n_k, n_bands]):
       set kind: optical (or mechanical) and npz: results/bands/cand_xxue.npz
       The .npz must contain arrays `k_frac` [n_k] and `freqs_hz` [n_k, n_bands].
-      run_one.py --save-bands writes these for MPB / COMSOL runs.
+      scripts/run_one.py writes these for every run, as
+      results/run_one/<record id>/optical_bands.npz and mechanical_bands.npz.
 
   (B) Demo from the numpy optical surrogate (runs anywhere):
       set kind: optical-surrogate and u: [0.5, 0.6, 0.5, 0.6]

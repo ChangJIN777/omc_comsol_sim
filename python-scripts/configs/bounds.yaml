@@ -93,3 +93,38 @@ rib:
     max_rib_slenderness: null   # ((w - s)/2) / t, free-standing rib, in plane      [was 10.0]
     max_rib_overhang: null      # ((w - s)/2) / th, free-standing rib, out of plane [was 10.0]
     max_release_width: null     # max(t, s) that the undercut can release [m]
+
+# Rib2 cell (celltype: rib2) ----------------------------------------------------
+# Elliptical edge-notch cell, template comsol/omc_unitcell_rib2.mph
+# (comsol/omc_mechanical_livelink_rib2.m), mechanics only. Names are the
+# template's parameters (the hole cell's names, other meaning of hx, hy):
+#   a   : period along the beam axis z
+#   w   : full outer width along y (tooth tip to tooth tip)
+#   hx  : notch semi-axis along z (notch opening at the wall = 2*hx)
+#   hy  : notch semi-axis along y = notch depth from EACH side wall
+#   t   : slab thickness along x (as the hole cell)
+# One half-elliptical notch per period on each wall, centred on the wall.
+# Solid core w - 2*hy, tooth a - 2*hx. Each parameter is listed exactly once:
+# under `variables` (searched, one entry of u each, in the order a, w, hx, hy,
+# t) or under `fixed`. Decimal point in every value (0.04e-6, not 40e-9).
+rib2:
+  variables:
+    # Search box of docs/proposal_rib2_optimization.md (2026-12-03).
+    a:  { min: 0.30e-6, max: 0.75e-6 }   # period [m]
+    w:  { min: 0.50e-6, max: 1.50e-6 }   # full width [m]
+    hx: { min: 0.04e-6, max: 0.30e-6 }   # notch semi-axis along z [m]
+    hy: { min: 0.05e-6, max: 0.50e-6 }   # notch depth [m]
+  fixed:
+    # Slab thickness. Default 250 nm; a run config may override it with
+    # rib2: {fixed_t: <m>} (run_one_rib2.yaml / run_opt_comsol_rib2.yaml).
+    # The value is part of every rib2 record and id.
+    t: 0.25e-6                           # slab thickness [m]
+  # Fabrication limits, checked BEFORE any solver (geometry.check_fabricability).
+  # A failing candidate is saved as "unfabricable" (FAB_* reasons). null = off.
+  fabrication:
+    min_feature: 0.04e-6        # core w - 2*hy and tooth a - 2*hx [m] (user, 2026-12-03)
+    min_gap: 0.04e-6            # notch opening 2*hx [m]
+    min_thickness: 0.04e-6      # t [m]
+    min_tip_radius: null        # notch-bottom radius hx^2/hy [m]
+    max_etch_aspect: null       # t / (2*hx)
+    max_tooth_slenderness: null # hy / (a - 2*hx)

@@ -23,7 +23,8 @@ import numpy as np
 try:
     from comsol_client import (have_mph as _have_mph_fn, get_model as _get_model,
                                set_geometry as _set_geometry,
-                               set_crystal_rotation as _set_crystal_rotation)
+                               set_crystal_rotation as _set_crystal_rotation,
+                               set_cubic_elasticity as _set_cubic_elasticity)
     _HAVE_MPH = _have_mph_fn()
 except Exception:  # pragma: no cover
     _HAVE_MPH = False
@@ -32,6 +33,8 @@ except Exception:  # pragma: no cover
     def _set_geometry(model, g):
         raise RuntimeError("comsol_client not available")
     def _set_crystal_rotation(model, rxtal_deg=0.0):
+        raise RuntimeError("comsol_client not available")
+    def _set_cubic_elasticity(model, constants=None):
         raise RuntimeError("comsol_client not available")
 
 _TEMPLATE = os.path.join(os.path.dirname(__file__), "..", "comsol",
@@ -73,7 +76,7 @@ def _symmetry_descriptor(model, study, solnum):
 
 def run_mechanical_comsol(g, *, n_k=15, n_bands=12, shift_GHz=8.0,
                           template=_TEMPLATE, classify=False,
-                          study="mech sym", rxtal_deg=0.0):
+                          study="mech sym", rxtal_deg=0.0, elastic=None):
     """Solve the mechanical band structure. Returns dict with freqs [n_k,n_bands] in Hz.
 
     rxtal_deg: crystal rotation about the slab normal (rib templates built
@@ -81,7 +84,14 @@ def run_mechanical_comsol(g, *, n_k=15, n_bands=12, shift_GHz=8.0,
     geometry.resolve_rxtal). It is set on every call, since the loaded model
     is a shared singleton. A template without rxt (the isotropic hole
     templates, older rib templates) accepts 0 only.
+
+    elastic: None keeps the template's own material (hole, rib). "cubic"
+    writes the cubic diamond tensor of configs/materials.yaml into the
+    loaded model first (comsol_client.set_cubic_elasticity; rib2 cell),
+    which also defines rxt, so rxtal_deg 0 or 45 works on any template.
     """
+    if elastic not in (None, "cubic"):
+        raise ValueError(f"elastic must be None or 'cubic', got {elastic!r}")
     if not _HAVE_MPH:
         raise RuntimeError("MPh not importable. On the Mac: pip install MPh, "
                            "and ensure a COMSOL server is reachable.")
@@ -96,6 +106,8 @@ def run_mechanical_comsol(g, *, n_k=15, n_bands=12, shift_GHz=8.0,
     # global parameters (hole: a,w,t,hx,hy; rib: a,w,t,s,th,r1,r2); a geometry
     # that does not belong to this template is refused.
     _set_geometry(model, g)
+    if elastic == "cubic":
+        _set_cubic_elasticity(model)
     # crystal rotation, on every call: the model is shared, so a rotation set
     # for a previous cell must not carry over.
     _set_crystal_rotation(model, rxtal_deg)

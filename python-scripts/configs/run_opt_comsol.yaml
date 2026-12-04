@@ -94,11 +94,11 @@ study_opt: "opt TE"
 compute_fy: true
 
 # ── Output paths ──────────────────────────────────────────────────────────────
-out_fig: "results/figures/opt_progress_rect_v3.png"
-out_json: "results/opt_results_t5d_rect_v3.json"
+out_fig: "results/figures/opt_progress_rect_v4.png"
+out_json: "results/opt_results_t5d_rect_v4.json"
 # Human-readable status file updated after each iteration.
-# Monitor live with:  tail -f results/progress_rect_v3.txt
-progress_file: "results/progress_rect_v3.txt"
+# Monitor live with:  tail -f results/progress_rect_v4.txt
+progress_file: "results/progress_rect_v4.txt"
 
 # ── Exploration / resume behavior ─────────────────────────────────────────────
 # Force a random exploration sample every N iterations (0 = off). Prevents TPE

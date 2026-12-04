@@ -8,7 +8,7 @@
 # (a, w, hx, hy, t) via src/geometry.py:u_to_geometry -- see configs/bounds.yaml
 # for the physical ranges. A legacy 4-value form (ua uw uhx uhy) is also accepted
 # and pins thickness t to its minimum (t = t_min).
-u: [0.23, 0.75, 0.062, 0.21, 1.0]   # normalized design variables (ua, uw, uhx, uhy, ut)
+u: [0.4792, 0.9509, 0.2883, 0.3253, 0.5023]   # normalized design variables (ua, uw, uhx, uhy, ut)
 
 optical: tidy3d       # optical backend: surrogate | mpb | comsol | tidy3d
 mech: comsol     # mechanical backend: comsol | surrogate_stub
@@ -33,10 +33,20 @@ tidy3d:
   allow_cloud: true       # true = simulations may be uploaded and charged
   mode: run               # run | dry_run (local build, no upload) | estimate (price only, free)
   max_credits: 0.3        # FlexCredit budget of this process; a batch that does not fit is not started
-  k_mode: x_only          # x_only: 1 simulation at X | sweep: n_k simulations
+  k_mode: sweep          # x_only: 1 simulation at X | sweep: n_k simulations
+  n_k: 10                 # k points of a sweep (default: n_k above)
   results_dir: results/tidy3d   # downloads: <results_dir>/hole/<record id>/
   folder_name: omc_unitcell     # task folder in the Tidy3D web interface
   reuse_results: true     # a cell already downloaded is re-analyzed, not paid again
+
+# Band structure + gap files of this run (optional key; absent = this default).
+# Written to <out_dir>/<record id>/, relative paths from python-scripts/:
+#   gaps.json                    always (status, G_o, G_m, gap edges/centres,
+#                                mechanical_gap_GHz, params, backends, score)
+#   optical_bands.npz / .csv     k (k_z*a/pi, X = 1) and every band [Hz]
+#   mechanical_bands.npz / .csv  same, when mechanics ran
+# The .npz files load in scripts/plot_bands.py (npz: ..., kind: optical|mechanical).
+# out_dir: results/run_one
 
 # Suppress per-stage progress printed to stderr (feasibility/optical/mechanical/
 # score). stdout stays pure JSON regardless.

@@ -16,6 +16,10 @@ _DB = os.environ.get(
 _DB_RIB = os.environ.get(
     "OMC_DB_PATH_RIB",
     os.path.join(os.path.dirname(__file__), "..", "results", "runs_rib.sqlite3"))
+# Rib2-cell results (edge-notch cell, mechanics only): their own file too.
+_DB_RIB2 = os.environ.get(
+    "OMC_DB_PATH_RIB2",
+    os.path.join(os.path.dirname(__file__), "..", "results", "runs_rib2.sqlite3"))
 
 
 def db_path(celltype: str = "hole") -> str:
@@ -24,6 +28,8 @@ def db_path(celltype: str = "hole") -> str:
         return _DB
     if celltype == "rib":
         return _DB_RIB
+    if celltype == "rib2":
+        return _DB_RIB2
     raise ValueError(f"unknown celltype {celltype!r}")
 
 _SCHEMA = """

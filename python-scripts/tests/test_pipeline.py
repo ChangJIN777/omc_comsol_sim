@@ -899,6 +899,801 @@ def test_hole_loop_fixed_t():
         proc.returncode, proc.stdout[-300:], proc.stderr[-300:])
 
 
+def _run_one(tmp, **cfg):
+    """scripts/run_one.py on a temp config; database and outputs in tmp."""
+    import subprocess
+    import yaml
+    path = os.path.join(tmp, "run_one.yaml")
+    with open(path, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(dict(dict(optical="surrogate", mech="surrogate_stub",
+                                 quiet=False, out_dir=os.path.join(tmp, "out")),
+                            **cfg), fh)
+    env = dict(os.environ, OMC_DB_PATH=os.path.join(tmp, "runs.sqlite3"),
+               PYTHONIOENCODING="utf-8")
+    script = os.path.join(os.path.dirname(__file__), "..", "scripts", "run_one.py")
+    proc = subprocess.run([sys.executable, script, "--config", path], env=env,
+                          capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, (proc.stdout[-500:], proc.stderr[-1500:])
+    return json.loads(proc.stdout), proc.stderr     # stdout is pure JSON
+
+
+def test_run_one_writes_band_and_gap_files():
+    """run_one.py (surrogate / surrogate_stub) leaves gaps.json and the optical
+    band files in <out_dir>/<id>/; the database record gains no band arrays;
+    an infeasible cell gets gaps.json only."""
+    import csv
+    with tempfile.TemporaryDirectory() as tmp:
+        rec, err = _run_one(tmp, u=[0.5, 0.6, 0.5, 0.6])
+        assert rec["status"] == "success"
+        run_dir = os.path.join(tmp, "out", rec["id"])
+        assert sorted(os.listdir(run_dir)) == [
+            "gaps.json", "optical_bands.csv", "optical_bands.npz"]
+        assert os.path.join(run_dir, "optical_bands.npz") in err   # paths on stderr
+        with open(os.path.join(run_dir, "gaps.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        assert doc["id"] == rec["id"] and doc["status"] == "success"
+        assert doc["G_o"] == rec["optical_gap"] and doc["G_m"] is None
+        assert doc["score"] == rec["score"] and doc["params_m"] == rec["params"]
+        o = doc["optical"]
+        assert o["found"] and o["f_lower_Hz"] < o["f_center_Hz"] < o["f_upper_Hz"]
+        assert abs(o["f_center_Hz"] - rec["optical_center_frequency"]) < 1.0
+        assert 1000 < o["center_wavelength_nm"] < 2400
+        assert doc["mechanical"]["found"] is False
+        assert doc["band_files"]["mechanical"] is None
+        assert doc["record"] == rec
+
+        with np.load(os.path.join(run_dir, "optical_bands.npz"),
+                     allow_pickle=False) as npz:      # closed: Windows cleanup
+            d = dict(npz)
+        k, f = d["k_frac"], d["freqs_hz"]
+        assert k.ndim == 1 and abs(k[-1] - 1.0) < 1e-12
+        assert f.ndim == 2 and f.shape[0] == k.size and f.shape[1] >= 2
+        assert np.allclose(f, d["freqs_hz_surrogate"], equal_nan=True)
+        assert str(d["sectors"][0]) == "surrogate" and float(d["a"]) == rec["params"]["a"]
+        # the scored stop band lies between two bands at X
+        at_x = np.sort(f[-1][np.isfinite(f[-1])])
+        assert np.any(np.isclose(at_x, o["f_lower_Hz"], rtol=2e-3))
+        assert np.any(np.isclose(at_x, o["f_upper_Hz"], rtol=2e-3))
+        assert float(d["gap_f_lower_hz"]) == o["f_lower_Hz"]
+        with open(os.path.join(run_dir, "optical_bands.csv"), encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        assert list(rows[0]) == ["sector", "k_a_over_pi", "band", "freq_Hz",
+                                 "freq_THz", "wavelength_nm"]
+        assert len(rows) == f.size
+        assert sum(1 for r in rows if r["freq_Hz"]) == int(np.isfinite(f).sum())
+
+        # the saved record is the printed one: no band arrays added
+        c = sqlite3.connect(os.path.join(tmp, "runs.sqlite3"))
+        saved = json.loads(c.execute("SELECT record FROM candidates WHERE id=?",
+                                     (rec["id"],)).fetchone()[0])
+        c.close()
+        assert saved == rec and not any(key.startswith("_") for key in saved)
+
+        bad, _ = _run_one(tmp, u=[0.0, 0.0, 1.0, 1.0], quiet=True)
+        assert bad["status"] == "infeasible"
+        bad_dir = os.path.join(tmp, "out", bad["id"])
+        assert os.listdir(bad_dir) == ["gaps.json"]
+        with open(os.path.join(bad_dir, "gaps.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        assert doc["status"] == "infeasible" and doc["reasons"] == bad["reasons"]
+        assert doc["band_files"] == dict(optical=None, mechanical=None)
+        assert doc["optical"]["f_center_Hz"] is None
+
+
+def test_run_outputs_from_record_arrays_and_failures():
+    """Rib-style records (arrays in _k_o/_freqs_o/_k_m/_freqs_m, None = no
+    mode), a mech_failed record (stale mechanical files removed), and an
+    unwritable folder (reported, not raised)."""
+    from run_outputs import write_run_outputs, resolve_out_dir, run_dir_for
+    assert resolve_out_dir(None).endswith(os.path.join("results", "run_one"))
+    assert run_dir_for("/x", dict(id="cand_a/b")) == os.path.join("/x", "cand_a_b")
+    k = [0.5, 0.75, 1.0]
+    sym = [[7e9, 9e9], [7.5e9, None], [7.8e9, 9.2e9]]
+    anti = [[6e9], [6.5e9], [6.9e9]]
+    gap = dict(found=True, normalized_gap=0.164, f_lower=7.8e9, f_upper=9.2e9,
+               f_center=8.5e9)
+    rec = dict(id="cand_rib", status="success", celltype="rib",
+               params=dict(a=570e-9, w=1.7e-6), optical_backend="tidy3d",
+               mech_backend="comsol", optical_gap=0.2, mechanical_gap=0.164,
+               optical_center_frequency=195e12, mechanical_center_frequency=8.5e9,
+               score=0.3, mech_gap_mode="complete", mech_gaps=dict(complete=gap),
+               optical_gap_detail=dict(found=True, normalized_gap=0.2,
+                                       f_lower=175.5e12, f_upper=214.5e12,
+                                       f_center=195e12),
+               _k_o=[0.9, 1.0], _freqs_o=[[170e12, None], [175.5e12, 214.5e12]],
+               _k_m=k, _freqs_m=dict(sym=sym, antisym=anti))
+    with tempfile.TemporaryDirectory() as tmp:
+        paths, errors = write_run_outputs(rec, tmp)
+        assert errors == [] and len(paths) == 5
+        with np.load(os.path.join(tmp, "mechanical_bands.npz"),
+                     allow_pickle=False) as npz:
+            m = dict(npz)
+        assert list(m["sectors"]) == ["sym", "antisym"]
+        assert m["freqs_hz"].shape == (3, 3) and np.isnan(m["freqs_hz_sym"][1, 1])
+        with open(os.path.join(tmp, "gaps.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        assert abs(doc["mechanical_gap_GHz"] - 1.4) < 1e-9
+        assert doc["mechanical"]["gaps"]["complete"]["f_upper"] == 9.2e9
+        assert doc["optical"]["f_lower_Hz"] == 175.5e12
+        assert "_freqs_m" not in doc["record"]
+
+        failed = {key: v for key, v in rec.items() if key not in ("_k_m", "_freqs_m",
+                                                                  "mech_gaps")}
+        failed.update(status="mech_failed", error="COMSOL down",
+                      mechanical_gap=0.0, mechanical_center_frequency=0.0)
+        paths, errors = write_run_outputs(failed, tmp)
+        assert errors == [] and sorted(os.listdir(tmp)) == [
+            "gaps.json", "optical_bands.csv", "optical_bands.npz"]
+        with open(os.path.join(tmp, "gaps.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        assert doc["status"] == "mech_failed" and doc["error"] == "COMSOL down"
+        assert doc["mechanical"]["f_center_Hz"] is None
+
+        blocker = os.path.join(tmp, "a_file")
+        with open(blocker, "w") as fh:
+            fh.write("x")
+        paths, errors = write_run_outputs(rec, os.path.join(blocker, "sub"))
+        assert paths == [] and len(errors) == 1
+
+
+# ---- rib2 cell (celltype="rib2": elliptical edge notches, mechanics only) ----
+RIB2_CELL = dict(a=500e-9, w=700e-9, t=250e-9, hx=150e-9, hy=250e-9)
+RIB2_U0 = [0.444444, 0.2, 0.423077, 0.444444]      # configs/run_one_rib2.yaml
+
+
+def _rib2(**change):
+    from geometry import Rib2Geometry
+    return Rib2Geometry(**{**RIB2_CELL, **change})
+
+
+def _rib2_fab_codes(g, **limits):
+    fab = dict(min_feature=40e-9, min_gap=40e-9, min_thickness=40e-9,
+               min_tip_radius=None, max_etch_aspect=None,
+               max_tooth_slenderness=None)
+    ok, failures = check_fabricability(g, {"rib2": {"fabrication": {**fab, **limits}}})
+    assert ok == (len(failures) == 0)
+    return [f["code"] for f in failures]
+
+
+def _rib2_with_fakes(u=None, bands=None, raise_in=None, calls=None, **kw):
+    """evaluate_candidate (rib2, mech comsol) on a fake COMSOL mechanics."""
+    import acoustic_comsol
+    import objective_rib
+    k, sym, anti = _fake_mech_bands()
+    bands = bands or {"mech sym": sym, "mech antisym": anti}
+    calls = [] if calls is None else calls
+
+    def fake(g, *, n_k=15, n_bands=12, template=None, study="mech sym", **o):
+        calls.append(dict(g=g, n_k=n_k, n_bands=n_bands, template=template,
+                          study=study, **o))
+        if raise_in is not None:
+            raise RuntimeError(raise_in)
+        return dict(freqs_hz=bands[study], k_frac=k, a=g.a)
+    real = (acoustic_comsol.run_mechanical_comsol, objective_rib.rib2_template)
+    acoustic_comsol.run_mechanical_comsol = fake
+    objective_rib.rib2_template = lambda: "omc_unitcell_rib2.mph"
+    try:
+        return evaluate_candidate(RIB2_U0 if u is None else u, celltype="rib2",
+                                  **{"optical_backend": "none",
+                                     "mech_backend": "comsol", **kw})
+    finally:
+        acoustic_comsol.run_mechanical_comsol, objective_rib.rib2_template = real
+
+
+def test_rib2_geometry_mapping_feasibility_fabricability():
+    import geometry as G
+    b = G.load_bounds()
+    assert G.CELLTYPES == ("hole", "rib", "rib2")
+    assert G.search_vars("rib2", b) == ["a", "w", "hx", "hy"]
+    assert n_dim("rib2") == 4 and n_dim("rib") == len(rib_search_vars())
+    assert b["rib2"]["fixed"] == {"t": 0.25e-6}                # 250 nm default
+    fab = b["rib2"]["fabrication"]
+    assert fab["min_feature"] == fab["min_gap"] == fab["min_thickness"] == 0.04e-6
+    g = u_to_geometry(RIB2_U0, celltype="rib2")
+    assert isinstance(g, G.Rib2Geometry) and g.celltype == "rib2"
+    # (u has 6 decimals: about 0.2 nm off the round values)
+    assert all(abs(g.as_dict()[k] - RIB2_CELL[k]) < 1e-12 for k in RIB2_CELL)
+    assert list(g.as_dict()) == ["a", "w", "t", "hx", "hy"]   # template names
+    u = phys_to_u(RIB2_CELL, celltype="rib2")
+    assert np.allclose(u, RIB2_U0, atol=1e-6)
+    d = _rib2().derived()
+    assert abs(d["core_width"] - 200e-9) < 1e-15 and abs(d["tooth_width"] - 200e-9) < 1e-15
+    assert abs(d["notch_opening"] - 300e-9) < 1e-15
+    assert abs(d["notch_tip_radius"] - 90e-9) < 1e-15
+    # thickness override: a copy, and only for a fixed parameter
+    b3 = G.with_fixed(b, "rib2", t=0.3e-6)
+    assert b["rib2"]["fixed"]["t"] == 0.25e-6
+    assert u_to_geometry(RIB2_U0, b3, celltype="rib2").t == 0.3e-6
+    for bad in (dict(a=0.3e-6), dict(q=1e-7), dict(t=0.0), dict(t=-1e-7),
+                dict(t="thick"), dict(t=float("nan"))):
+        try:
+            G.with_fixed(b, "rib2", **bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"with_fixed accepted {bad}")
+    # buildability (template topology)
+    assert check_feasibility(g, xsect="rect") == (True, [])
+    for change, code in ((dict(hy=350e-9), "GEOM_CORE_CUT"),
+                         (dict(hx=250e-9), "GEOM_NOTCHES_MERGE"),
+                         (dict(t=0.0), "GEOM_NONPOSITIVE"),
+                         (dict(hx=float("nan")), "GEOM_NONPOSITIVE")):
+        ok, reasons = check_feasibility(_rib2(**change))
+        assert not ok and reasons[0].startswith(code), (change, reasons)
+    try:
+        check_feasibility(g, xsect="wedge")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("rib2 wedge accepted")
+    # fabrication, 40 nm
+    assert _rib2_fab_codes(g) == []
+    assert check_fabricability(g) == (True, [])                # bounds.yaml
+    assert _rib2_fab_codes(_rib2(hy=335e-9)) == ["FAB_MIN_CORE"]     # core 30 nm
+    assert _rib2_fab_codes(_rib2(hy=329e-9)) == []                   # core 42 nm
+    assert _rib2_fab_codes(_rib2(hx=235e-9)) == ["FAB_MIN_TOOTH"]    # tooth 30 nm
+    assert _rib2_fab_codes(_rib2(hx=15e-9, hy=100e-9)) == ["FAB_MIN_NOTCH_GAP"]
+    assert _rib2_fab_codes(_rib2(t=30e-9)) == ["FAB_MIN_THICKNESS"]
+    assert _rib2_fab_codes(g, min_tip_radius=100e-9) == ["FAB_MIN_TIP_RADIUS"]
+    assert _rib2_fab_codes(g, max_etch_aspect=0.5) == ["FAB_ETCH_ASPECT"]
+    assert _rib2_fab_codes(g, max_tooth_slenderness=1.0) == ["FAB_TOOTH_SLENDERNESS"]
+    # the hole and rib cells are untouched by the rib2 rules
+    assert check_fabricability(u_to_geometry([0.5] * 5)) == (True, [])
+    # outline: closed, w wide, notch bottoms at w/2 - hy
+    z, y = G.rib2_outline(_rib2(), n_periods=3)
+    assert (z[0], y[0]) == (z[-1], y[-1])
+    assert abs(max(y) - 350e-9) < 1e-15 and abs(min(y) + 350e-9) < 1e-15
+    assert abs(min(abs(v) for v in y) - 100e-9) < 1e-12
+    assert abs(min(z) + 750e-9) < 1e-15 and abs(max(z) - 750e-9) < 1e-15
+
+
+def test_rib2_objective_with_fake_comsol():
+    """Complete gap of both studies, cubic elasticity requested, score rib2-v1,
+    and the record / band files run_one writes."""
+    import objective_rib
+    calls = []
+    rec = _rib2_with_fakes(calls=calls)
+    assert rec["status"] == "success" and rec["celltype"] == "rib2"
+    assert rec["id"].startswith("rib2_") and len(rec["id"]) == 17
+    assert [c["study"] for c in calls] == ["mech sym", "mech antisym"]
+    for c in calls:
+        assert c["elastic"] == "cubic" and c["n_bands"] == 12 and c["n_k"] == 15
+        assert c["template"] == "omc_unitcell_rib2.mph" and c["rxtal_deg"] == 0.0
+        assert c["g"].celltype == "rib2" and abs(c["g"].t - 250e-9) < 1e-15
+    assert rec["mech_gap_mode"] == "complete"
+    assert sorted(rec["mech_gaps"]) == ["antisym", "complete", "sym"]
+    gc = rec["mech_gaps"]["complete"]                      # 5.5-7.0 GHz
+    assert abs(gc["f_lower"] - 5.5e9) < 1 and abs(gc["f_upper"] - 7.0e9) < 1
+    assert abs(rec["mechanical_gap"] - 1.5 / 6.25) < 1e-12
+    assert abs(rec["mechanical_center_frequency"] - 6.25e9) < 1
+    assert abs(rec["mechanical_gap_GHz"] - 1.5) < 1e-9
+    # S = df - (g_min - df)^2 / g_min, inside the 5-10 GHz window
+    assert abs(rec["score"] - (1.5 - 0.1 ** 2 / 1.6)) < 1e-12
+    assert rec["pen_window_m"] == 0.0 and rec["score_raw"] == rec["score"]
+    assert rec["score_name"] == "rib2-v1" and rec["score_version"] == 1
+    assert rec["score_weights"] == dict(g_min_mech_GHz=1.6,
+                                        mech_window_GHz=[5.0, 10.0],
+                                        lambda_mech_window=2000.0,
+                                        real_score_floor=-9000.0)
+    em = rec["elastic_model"]
+    assert em["kind"] == "cubic" and em["C11_GPa"] == 1076.0
+    assert em["C12_GPa"] == 125.0 and em["C44_GPa"] == 577.0
+    assert em["density_kg_m3"] == 3515.0 and em["rxtal_deg"] == 0.0
+    assert rec["template"] == "omc_unitcell_rib2.mph"
+    assert rec["optical_backend"] == "none" and rec["optical_gap"] is None
+    assert rec["xsect"] == "rect" and abs(rec["fixed_t"] - 250e-9) < 1e-15
+    assert abs(rec["geometry_derived"]["core_width"] - 200e-9) < 1e-12
+    assert sorted(rec["_freqs_m"]) == ["antisym", "sym"] and len(rec["_k_m"]) == 9
+    json.dumps(rec)                                        # valid JSON
+    # sym only: one study, its own id
+    calls2 = []
+    sym = _rib2_with_fakes(calls=calls2, rib_options=dict(mech_gap_mode="sym"))
+    assert [c["study"] for c in calls2] == ["mech sym"] and sym["id"] != rec["id"]
+    assert sorted(sym["mech_gaps"]) == ["sym"]
+    # run_one's band / gap files from the record (mechanical only)
+    from run_outputs import write_run_outputs
+    with tempfile.TemporaryDirectory() as tmp:
+        paths, errors = write_run_outputs(rec, tmp)
+        assert errors == []
+        assert sorted(os.listdir(tmp)) == ["gaps.json", "mechanical_bands.csv",
+                                           "mechanical_bands.npz"]
+        with open(os.path.join(tmp, "gaps.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        assert doc["celltype"] == "rib2" and doc["id"] == rec["id"]
+        assert doc["mechanical"]["gaps"]["complete"]["f_upper"] == gc["f_upper"]
+        assert abs(doc["mechanical_gap_GHz"] - 1.5) < 1e-9
+        with np.load(os.path.join(tmp, "mechanical_bands.npz"),
+                     allow_pickle=False) as npz:
+            m = dict(npz)
+        assert list(m["sectors"]) == ["sym", "antisym"]
+    assert objective_rib.RIB2_OPTIONS == ("mech_gap_mode", "n_k", "n_bands_mech",
+                                          "rxtal_deg", "fixed_t")
+
+
+def test_rib2_ids_depend_on_thickness_and_never_collide():
+    stub = dict(optical_backend="none", mech_backend="surrogate_stub")
+    r250 = evaluate_candidate(RIB2_U0, celltype="rib2", **stub)
+    r250b = evaluate_candidate(RIB2_U0, celltype="rib2",
+                               rib_options=dict(fixed_t=0.25e-6), **stub)
+    r300 = evaluate_candidate(RIB2_U0, celltype="rib2",
+                              rib_options=dict(fixed_t=0.3e-6), **stub)
+    assert r250["id"] == r250b["id"] != r300["id"]
+    assert r300["params"]["t"] == 0.3e-6 and r300["fixed_t"] == 0.3e-6
+    assert r250["params"]["t"] == 0.25e-6
+    full = _rib2_with_fakes()
+    full300 = _rib2_with_fakes(rib_options=dict(fixed_t=0.3e-6))
+    assert full["id"] != full300["id"] != r300["id"] and full["id"] != r250["id"]
+    # settings in the id: rotation, k points, gap mode
+    ids = {full["id"]}
+    for opts in (dict(rxtal_deg=45), dict(n_k=9), dict(mech_gap_mode="antisym"),
+                 dict(n_bands_mech=10)):
+        ids.add(_rib2_with_fakes(rib_options=opts)["id"])
+    assert len(ids) == 5
+    # the same rib2 geometry as a hole cell (same parameter names) or a rib
+    hole = evaluate_candidate(phys_to_u(RIB2_CELL), optical_backend="surrogate",
+                              mech_backend="surrogate_stub")
+    rib = evaluate_candidate(_rib_u0(), celltype="rib", **stub)
+    assert hole["id"].startswith("cand_") and rib["id"].startswith("cand_")
+    assert not any(r["id"].startswith("cand_") for r in (r250, r300, full))
+    # the cache is keyed by the id
+    cache = {}
+    a = evaluate_candidate(RIB2_U0, celltype="rib2", cache=cache, **stub)
+    assert cache[a["id"]] is a
+    assert evaluate_candidate(RIB2_U0, celltype="rib2", cache=cache, **stub) is a
+
+
+def test_rib2_sentinels_and_score_floor():
+    import objective_rib as R
+    stub = dict(optical_backend="none", mech_backend="surrogate_stub")
+    assert (R.RIB2_INFEASIBLE_SCORE, R.RIB2_FAILED_SCORE,
+            R.RIB2_REAL_SCORE_FLOOR) == (-10000.0, -9500.0, -9000.0)
+    # infeasible: notches meet (2*hy >= w)
+    bad = evaluate_candidate(phys_to_u(dict(RIB2_CELL, w=500e-9, hy=300e-9),
+                                       celltype="rib2"), celltype="rib2", **stub)
+    assert bad["status"] == "infeasible" and bad["score"] == -10000.0
+    assert bad["reasons"][0].startswith("GEOM_CORE_CUT")
+    # unfabricable: core 30 nm
+    fab = evaluate_candidate(phys_to_u(dict(RIB2_CELL, hy=335e-9), celltype="rib2"),
+                             celltype="rib2", **stub)
+    assert fab["status"] == "unfabricable" and fab["score"] == -10000.0
+    assert [f["code"] for f in fab["fab_failures"]] == ["FAB_MIN_CORE"]
+    # nothing solved
+    nos = evaluate_candidate(RIB2_U0, celltype="rib2", **stub)
+    assert nos["status"] == "no_solver" and nos["score"] == -9500.0
+    # solver failure
+    calls = []
+    failed = _rib2_with_fakes(raise_in="COMSOL down", calls=calls)
+    assert failed["status"] == "mech_failed" and failed["score"] == -9500.0
+    assert "COMSOL down" in failed["error"] and len(calls) == 1
+    for r in (bad, fab, nos, failed):
+        assert r["mechanical_gap"] == 0.0 and r["celltype"] == "rib2"
+        json.dumps(r)
+    # the formula
+    w = R.rib2_score_weights({})                        # defaults
+    s, t = R.rib2_score(0.0, 0.0, False, w)            # no gap
+    assert abs(s + 1.6) < 1e-12 and t["mechanical_gap_GHz"] == 0.0
+    assert t["pen_window_m"] == 0.0
+    s, t = R.rib2_score(0.25, 8e9, True, w)            # 2 GHz wide at 8 GHz
+    assert abs(s - 2.0) < 1e-12 and t["pen_size_m"] == 0.0
+    s, t = R.rib2_score(0.1, 12e9, True, w)            # 1.2 GHz, above 10 GHz
+    pen_w = 2000.0 * ((12e9 - 10e9) / 10e9) ** 2
+    assert abs(t["pen_window_m"] - pen_w) < 1e-9
+    assert abs(s - (1.2 - 0.4 ** 2 / 1.6 - pen_w)) < 1e-9
+    s, t = R.rib2_score(0.1, 4e9, True, w)             # below 5 GHz
+    assert abs(t["pen_window_m"] - 2000.0 * 0.2 ** 2) < 1e-9
+    s, t = R.rib2_score(0.5, 1e12, True, w)            # far outside: floored
+    assert s == -9000.0 and t["score_raw"] < -9000.0
+    # weights: unknown key, bad window, override
+    for bad_w in (dict(lambda_mech=1.0), dict(mech_window_GHz=[10, 5]),
+                  dict(g_min_mech_GHz=0.0), dict(lambda_mech_window=-1.0)):
+        try:
+            R.rib2_score_weights(dict(scoring_rib2=bad_w))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"scoring_rib2 {bad_w} accepted")
+    t2 = R.merge_scoring_rib2(dict(scoring_rib2=dict(g_min_mech_GHz=1.6)),
+                              dict(lambda_mech_window=10.0))
+    assert R.rib2_score_weights(t2)["lambda_mech_window"] == 10.0
+    assert R.rib2_score_weights(t2)["g_min_mech_GHz"] == 1.6
+    # targets.yaml holds the block, equal to the defaults
+    from objective import _load
+    assert R.rib2_score_weights(_load("targets.yaml")) == w
+
+
+def test_rib2_refuses_optics_and_unknown_options():
+    for optical in ("comsol", "tidy3d", "surrogate", "mpb"):
+        try:
+            evaluate_candidate(RIB2_U0, celltype="rib2", optical_backend=optical,
+                               mech_backend="surrogate_stub")
+        except ValueError as e:
+            assert "mechanics-only" in str(e)
+        else:
+            raise AssertionError(f"rib2 accepted optical {optical!r}")
+    for kw in (dict(xsect="wedge"), dict(rib_options=dict(optical_study="opt TE")),
+               dict(rib_options=dict(mech_gap_mode="both")),
+               dict(tidy3d_options=dict(allow_cloud=False))):
+        try:
+            evaluate_candidate(RIB2_U0, celltype="rib2", optical_backend="none",
+                               mech_backend="surrogate_stub", **kw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"rib2 accepted {kw}")
+    try:
+        evaluate_candidate(RIB2_U0, celltype="rib3")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown celltype accepted")
+
+
+def test_rib_ids_and_scores_unchanged_by_rib2():
+    """Golden ids of the rib cell, computed before rib2 existed."""
+    u = _rib_u0()
+    stub = dict(optical_backend="none", mech_backend="surrogate_stub")
+    gold = {
+        "cand_c23212d0bf00": dict(),
+        "cand_0d9e6b5bf373": dict(rib_options=dict(mech_gap_mode="sym")),
+        "cand_aef8b66cee6c": dict(rib_options=dict(rxtal_deg=45)),
+        "cand_dcf5188576b7": dict(xsect="wedge"),
+    }
+    for cid, kw in gold.items():
+        r = evaluate_candidate(u, celltype="rib", **stub, **kw)
+        assert r["id"] == cid and r["status"] == "no_solver" and r["score"] == 0.0, (
+            cid, r["id"])
+        assert r["score_version"] == 4 and "score_name" not in r
+    r = _rib_with_fakes(lambda k: _two_gap_bands(k, upper=(188.0, 200.0)))
+    assert r["id"] == "cand_a54ee0b35477" and r["status"] == "success"
+    assert abs(r["score"] - 0.111017097132) < 1e-11
+    # infeasible / failed rib sentinels are the rib's own
+    import objective_rib
+    assert objective_rib.SCORE_VERSION == 4
+
+
+def test_rib2_database_and_template_identity():
+    import zipfile
+    import database
+    import comsol_client as cc
+    assert database.db_path("rib2") == database._DB_RIB2
+    assert len({database.db_path(c) for c in ("hole", "rib", "rib2")}) == 3
+    if "OMC_DB_PATH_RIB2" not in os.environ:
+        assert os.path.basename(database.db_path("rib2")) == "runs_rib2.sqlite3"
+    assert cc.TEMPLATES[("rib2", "rect")] == "omc_unitcell_rib2.mph"
+    assert ("rib2", "wedge") not in cc.TEMPLATES
+    assert cc.THICKNESS_PARAM["rib2"] == "t" and cc.LEGACY_XSECT["rib2"] == "rect"
+    with tempfile.TemporaryDirectory() as tmp:
+        good, hole, junk = (os.path.join(tmp, n) for n in ("g.mph", "h.mph", "j.mph"))
+        with zipfile.ZipFile(good, "w") as z:
+            z.writestr("dmodel.xml", "<model label='omc_unitcell_rib2.mph'/>")
+        with zipfile.ZipFile(hole, "w") as z:
+            z.writestr("dmodel.xml", "<model label='omc_unitcell.mph'/>")
+            z.writestr("smodel.json", "{}")
+        with open(junk, "w") as fh:
+            fh.write("not a zip")
+        assert cc.template_is_kind(good, "rib2")
+        assert not cc.template_is_kind(hole, "rib2")
+        assert not cc.template_is_kind(junk, "rib2")
+        assert not cc.template_is_kind(os.path.join(tmp, "none.mph"), "rib2")
+        assert cc.template_is_kind(hole, "hole")              # no marker: True
+        assert cc.require_template_kind(good, "rib2") == good
+        try:
+            cc.require_template_kind(hole, "rib2")
+        except RuntimeError as e:
+            assert "omc_unitcell_rib2" in str(e)
+        else:
+            raise AssertionError("hole template accepted as rib2")
+    # a rib2 record goes to its own file, schema unchanged
+    rec = evaluate_candidate(RIB2_U0, celltype="rib2", optical_backend="none",
+                             mech_backend="surrogate_stub")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "runs_rib2.sqlite3")
+        database.save_result(rec, path)
+        loaded = database.load_completed_results(path)
+        assert [r["id"] for r in loaded] == [rec["id"]]
+        c = sqlite3.connect(path)
+        cols = [row[1] for row in c.execute("PRAGMA table_info(candidates)")]
+        c.close()
+        assert len(cols) == 13
+
+
+class _FakeJavaGroupList:
+    def __init__(self, mat):
+        self.mat = mat
+
+    def tags(self):
+        return list(self.mat.groups)
+
+    def create(self, tag, name):
+        self.mat.groups[tag] = {}
+        self.mat.created.append((tag, name))
+
+
+class _FakeJavaMaterial:
+    def __init__(self, label):
+        self._label = label
+        self.groups = {"def": {}, "Enu": {}}
+        self.created = []
+
+    def label(self):
+        return self._label
+
+    def propertyGroup(self, tag=None):
+        if tag is None:
+            return _FakeJavaGroupList(self)
+        mat = self
+
+        class G:
+            def set(self, key, value):
+                mat.groups[tag][key] = value
+        return G()
+
+
+class _FakeCubicModel:
+    """Just enough of an MPh model + its Java tree for set_cubic_elasticity."""
+    def __init__(self, params=None, fail=False):
+        self.params = dict(params or {})
+        self.mats = {"mat1": _FakeJavaMaterial("Diamond (100)"),
+                     "mat2": _FakeJavaMaterial("Perfect vacuum")}
+        self.lemm = {}
+        self.fail = fail
+        outer = self
+
+        class Feature:
+            def set(self, key, value):
+                if outer.fail:
+                    raise RuntimeError("no such property")
+                outer.lemm[key] = value
+
+        class Physics:
+            def feature(self, tag):
+                assert tag == "lemm1"
+                return Feature()
+
+        class MatList:
+            def tags(self):
+                return list(outer.mats)
+
+        class Comp:
+            def material(self, tag=None):
+                return MatList() if tag is None else outer.mats[tag]
+
+            def physics(self, tag):
+                assert tag == "solid"
+                return Physics()
+
+        class Java:
+            def component(self, tag):
+                assert tag == "comp1"
+                return Comp()
+        self.java = Java()
+
+    def parameters(self):
+        return dict(self.params)
+
+    def parameter(self, name, value=None):
+        if value is None:
+            return self.params[name]
+        self.params[name] = value
+
+
+def test_set_cubic_elasticity_on_a_fake_model():
+    import comsol_client as cc
+    m = _FakeCubicModel(params=dict(a="500[nm]", t="220[nm]"))
+    c = cc.set_cubic_elasticity(m)
+    assert c == dict(C11_GPa=1076.0, C12_GPa=125.0, C44_GPa=577.0,
+                     density_kg_m3=3515.0)
+    p = m.params
+    assert p["C11"] == "1076.0[GPa]" and p["C12"] == "125.0[GPa]"
+    assert p["C44"] == "577.0[GPa]" and p["rxt"] == "0[deg]"
+    assert p["Cani"] == "C11-C12-2*C44" and p["dCrot"] == "Cani/2*sin(2*rxt)^2"
+    assert p["gCrot"] == "Cani/4*sin(4*rxt)"
+    d = m.mats["mat1"]
+    assert d.created == [("AnisotropicVoGrp", "Anisotropic, Voigt notation")]
+    dvo = [str(x) for x in d.groups["AnisotropicVoGrp"]["DVo"]]
+    assert dvo == cc.CUBIC_DVO and len(dvo) == 21
+    assert dvo[0] == "C11" and dvo[2] == "C11-dCrot" and dvo[-1] == "C44"
+    assert d.groups["def"]["density"] == "3515.0[kg/m^3]"
+    assert m.mats["mat2"].groups == {"def": {}, "Enu": {}}       # vacuum untouched
+    assert m.lemm == dict(SolidModel="Anisotropic", AnisotropicOption="AnisotropicVo",
+                          DVo_mat="from_mat")
+    # idempotent: no second group, a rotation already set is kept
+    m.params["rxt"] = "45[deg]"
+    cc.set_cubic_elasticity(m, dict(C11_GPa=1000, C12_GPa=100, C44_GPa=500,
+                                    density_kg_m3=3500))
+    assert d.created == [("AnisotropicVoGrp", "Anisotropic, Voigt notation")]
+    assert m.params["rxt"] == "45[deg]" and m.params["C11"] == "1000.0[GPa]"
+    # rotation after it works on a template that had no rxt
+    assert cc.set_crystal_rotation(m, 45) == 45.0 and m.params["rxt"] == "45[deg]"
+    # a failure is never silent
+    try:
+        cc.set_cubic_elasticity(_FakeCubicModel(fail=True))
+    except RuntimeError as e:
+        assert "isotropic" in str(e)
+    else:
+        raise AssertionError("failure to set the cubic tensor was silent")
+
+
+def test_run_mechanical_comsol_sets_cubic_before_rotation():
+    import acoustic_comsol as ac
+    order = []
+
+    class M:
+        def parameter(self, name, value):
+            order.append(("param", name))
+
+        def solve(self, study):
+            order.append(("solve", study))
+
+        def datasets(self):
+            return ["mech sym//Solution 1"]
+
+        def evaluate(self, expr, dataset=None):
+            return np.array([9e9, 7e9, 8e9])
+    names = ("_HAVE_MPH", "_get_model", "_set_geometry", "_set_cubic_elasticity",
+             "_set_crystal_rotation")
+    real = [getattr(ac, n) for n in names]
+    ac._HAVE_MPH = True
+    ac._get_model = lambda t: M()
+    ac._set_geometry = lambda model, g: order.append(("geometry",))
+    ac._set_cubic_elasticity = lambda model: order.append(("cubic",))
+    ac._set_crystal_rotation = lambda model, r: order.append(("rxt", r))
+    try:
+        d = ac.run_mechanical_comsol(_rib2(), n_k=2, n_bands=2, template=__file__,
+                                     rxtal_deg=45, elastic="cubic")
+        assert order[:3] == [("geometry",), ("cubic",), ("rxt", 45)]
+        assert np.allclose(d["freqs_hz"], [[7e9, 8e9], [7e9, 8e9]])
+        order.clear()
+        ac.run_mechanical_comsol(_rib2(), n_k=2, n_bands=2, template=__file__)
+        assert ("cubic",) not in order                  # hole / rib: unchanged
+        try:
+            ac.run_mechanical_comsol(_rib2(), n_k=2, template=__file__,
+                                     elastic="iso")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("elastic='iso' accepted")
+    finally:
+        for n, v in zip(names, real):
+            setattr(ac, n, v)
+
+
+def test_rib2_loop_helpers_and_stub_run():
+    import types
+    import yaml
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import run_opt_comsol_rib as loop
+    import objective_rib as R
+    with open(os.path.join(os.path.dirname(__file__), "..", "configs",
+                           "run_opt_comsol_rib2.yaml"), encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh)
+    assert cfg["celltype"] == "rib2" and cfg["optical"] == "none"
+    assert cfg["rib2"]["mech_gap_mode"] == "complete"
+    assert cfg["rib2"]["fixed_t"] == 0.25e-6
+    with open(os.path.join(os.path.dirname(__file__), "..", "configs",
+                           "run_one_rib2.yaml"), encoding="utf-8") as fh:
+        one = yaml.safe_load(fh)
+    assert one["rib2"]["mech_gap_mode"] == "complete" and len(one["u"]) == 4
+    assert "tidy3d" not in cfg and "tidy3d" not in one
+    bounds, targets, opts = loop._rib2_setup(dict(cfg, rib2=dict(cfg["rib2"],
+                                                                 fixed_t=0.3e-6)))
+    assert bounds["rib2"]["fixed"]["t"] == 0.3e-6
+    for bad in (dict(optical="comsol"), dict(optical="tidy3d"), dict(xsect="wedge"),
+                dict(rib2=dict(optical_study="opt TE"))):
+        try:
+            loop._rib2_setup(dict(cfg, **bad))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"rib2 loop accepted {bad}")
+    w = R.rib2_score_weights(targets)
+    rec = _rib2_with_fakes()
+    kw = dict(t=0.25e-6, rxtal=0.0, mech_gap_mode="complete", weights=w)
+    assert loop._rib2_match(rec, **kw)
+    assert not loop._rib2_match(rec, **dict(kw, t=0.3e-6))
+    assert loop._rib2_match(rec, **dict(kw, t=0.25e-6 + 0.4e-9))     # within 0.5 nm
+    assert not loop._rib2_match(rec, **dict(kw, rxtal=45.0))
+    assert not loop._rib2_match(rec, **dict(kw, mech_gap_mode="sym"))
+    assert not loop._rib2_match(rec, **dict(kw, weights=dict(w, lambda_mech_window=1.0)))
+    assert not loop._rib2_match(dict(rec, celltype="rib"), **kw)
+    assert not loop._rib2_match(dict(rec, status="mech_failed"), **kw)
+    # warm start through a stand-in for optuna (not needed to be installed)
+    added = []
+    fake_optuna = types.SimpleNamespace(
+        distributions=types.SimpleNamespace(FloatDistribution=lambda lo, hi: (lo, hi)),
+        trial=types.SimpleNamespace(create_trial=lambda **k: k))
+    real_optuna = sys.modules.get("optuna")
+    sys.modules["optuna"] = fake_optuna
+    try:
+        opt = types.SimpleNamespace(study=types.SimpleNamespace(add_trial=added.append))
+        n = loop._warm_start_rib2(opt, [rec, dict(rec, status="infeasible")],
+                                  bounds, 4, lambda r: loop._rib2_match(r, **kw))
+    finally:
+        if real_optuna is None:
+            del sys.modules["optuna"]
+        else:
+            sys.modules["optuna"] = real_optuna
+    assert n == 1 and added[0]["value"] == rec["score"]
+    assert np.allclose([added[0]["params"][f"u{i}"] for i in range(4)], RIB2_U0,
+                       atol=1e-6)
+    # a short loop without COMSOL (mech: surrogate_stub, random sampler)
+    with tempfile.TemporaryDirectory() as tmp:
+        run = dict(cfg, mech="surrogate_stub", backend="random", n_init=2,
+                   n_iter=3, out_json=os.path.join(tmp, "o.json"),
+                   out_fig=os.path.join(tmp, "f", "p.png"),
+                   progress_file=os.path.join(tmp, "progress.txt"),
+                   db_path=os.path.join(tmp, "runs_rib2.sqlite3"))
+        loop.main_rib2(run, os.path.join(tmp, "cfg.yaml"))
+        with open(run["out_json"], encoding="utf-8") as fh:
+            saved = json.load(fh)
+        assert len(saved) == 3 and all(r["celltype"] == "rib2" for r in saved)
+        assert all(r["score"] in (-10000.0, -9500.0) for r in saved)
+        assert all(r["id"].startswith("rib2_") for r in saved)
+        assert os.path.exists(run["out_fig"]) and os.path.exists(run["progress_file"])
+        import database
+        assert len(database.load_completed_results(run["db_path"])) == len(
+            {r["id"] for r in saved})
+
+
+def test_run_opt_comsol_rejects_unknown_celltype_and_rib2_optics():
+    import subprocess
+    import yaml
+    script = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                          "run_opt_comsol.py")
+    with open(os.path.join(os.path.dirname(__file__), "..", "configs",
+                           "run_opt_comsol_rib2.yaml"), encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh)
+    with tempfile.TemporaryDirectory() as tmp:
+        for change, needle in ((dict(celltype="rib3"), "not known"),
+                               (dict(optical="comsol"), "mechanics-only")):
+            path = os.path.join(tmp, "cfg.yaml")
+            with open(path, "w", encoding="utf-8") as fh:
+                yaml.safe_dump(dict(cfg, out_json=os.path.join(tmp, "o.json"),
+                                    **change), fh)
+            proc = subprocess.run([sys.executable, script, "--config", path],
+                                  capture_output=True, text=True,
+                                  env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            assert proc.returncode == 2 and needle in proc.stdout, (
+                change, proc.returncode, proc.stdout[-300:], proc.stderr[-500:])
+
+
+def test_run_one_rib2_stub_and_override():
+    """run_one.py with celltype rib2 (no COMSOL): own database, thickness and
+    scoring override in the record, gaps.json written."""
+    import subprocess
+    import yaml
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "run_one.yaml")
+        with open(path, "w", encoding="utf-8") as fh:
+            yaml.safe_dump(dict(celltype="rib2", u=RIB2_U0, optical="none",
+                                mech="surrogate_stub", xsect="rect", quiet=True,
+                                out_dir=os.path.join(tmp, "out"),
+                                rib2=dict(mech_gap_mode="complete",
+                                          fixed_t=0.3e-6),
+                                scoring_rib2=dict(lambda_mech_window=10.0)), fh)
+        env = dict(os.environ, OMC_DB_PATH_RIB2=os.path.join(tmp, "r2.sqlite3"),
+                   OMC_DB_PATH=os.path.join(tmp, "hole.sqlite3"),
+                   PYTHONIOENCODING="utf-8")
+        script = os.path.join(os.path.dirname(__file__), "..", "scripts", "run_one.py")
+        proc = subprocess.run([sys.executable, script, "--config", path], env=env,
+                              capture_output=True, text=True, encoding="utf-8")
+        assert proc.returncode == 0, proc.stderr[-1500:]
+        rec = json.loads(proc.stdout)
+        assert rec["celltype"] == "rib2" and rec["status"] == "no_solver"
+        assert rec["params"]["t"] == 0.3e-6 and rec["score"] == -9500.0
+        assert rec["score_weights"]["lambda_mech_window"] == 10.0
+        assert os.path.exists(os.path.join(tmp, "r2.sqlite3"))
+        assert not os.path.exists(os.path.join(tmp, "hole.sqlite3"))
+        assert os.listdir(os.path.join(tmp, "out", rec["id"])) == ["gaps.json"]
+        # optics for rib2: an error, nothing saved
+        with open(path, "w", encoding="utf-8") as fh:
+            yaml.safe_dump(dict(celltype="rib2", u=RIB2_U0, optical="comsol",
+                                mech="surrogate_stub", quiet=True), fh)
+        proc = subprocess.run([sys.executable, script, "--config", path], env=env,
+                              capture_output=True, text=True, encoding="utf-8")
+        assert proc.returncode != 0 and "mechanics-only" in proc.stderr
+
+
 if __name__ == "__main__":
     test_geometry_mapping_and_bounds()
     test_feasibility_rejects_oversized_hole()
@@ -923,4 +1718,18 @@ if __name__ == "__main__":
     test_score_version_keeps_ids_and_warm_starts_apart()
     test_hole_scoring_is_unchanged_by_the_rib_score_change()
     test_hole_loop_fixed_t()
+    test_run_one_writes_band_and_gap_files()
+    test_run_outputs_from_record_arrays_and_failures()
+    test_rib2_geometry_mapping_feasibility_fabricability()
+    test_rib2_objective_with_fake_comsol()
+    test_rib2_ids_depend_on_thickness_and_never_collide()
+    test_rib2_sentinels_and_score_floor()
+    test_rib2_refuses_optics_and_unknown_options()
+    test_rib_ids_and_scores_unchanged_by_rib2()
+    test_rib2_database_and_template_identity()
+    test_set_cubic_elasticity_on_a_fake_model()
+    test_run_mechanical_comsol_sets_cubic_before_rotation()
+    test_rib2_loop_helpers_and_stub_run()
+    test_run_opt_comsol_rejects_unknown_celltype_and_rib2_optics()
+    test_run_one_rib2_stub_and_override()
     print("all tests passed")

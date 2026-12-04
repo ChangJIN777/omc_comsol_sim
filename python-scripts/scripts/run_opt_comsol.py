@@ -2631,11 +2631,19 @@ def main():
     with open(cli.config, encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
 
-    # Rib cell: its own loop (scripts/run_opt_comsol_rib.py). Hole configs have
-    # no `celltype` key and continue below unchanged.
-    if cfg.get("celltype", "hole") == "rib":
+    # Rib cells: their own loops (scripts/run_opt_comsol_rib.py). Hole configs
+    # have no `celltype` key and continue below unchanged.
+    celltype = cfg.get("celltype", "hole")
+    if celltype == "rib":
         from run_opt_comsol_rib import main_rib
         return main_rib(cfg, cli.config)
+    if celltype == "rib2":
+        from run_opt_comsol_rib import main_rib2
+        return main_rib2(cfg, cli.config)
+    if celltype != "hole":
+        print(f"[FAIL] celltype: {celltype!r} is not known; use hole (default), "
+              "rib or rib2.")
+        sys.exit(2)
 
     # Optics engine: comsol (default) | tidy3d. Mechanics is always COMSOL.
     optical = cfg.get("optical") or "comsol"

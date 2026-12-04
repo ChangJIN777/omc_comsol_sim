@@ -80,7 +80,9 @@ def test_template_choice_by_celltype_and_xsect():
     assert name("hole") == "omc_unitcell.mph"            # default xsect = rect
     _raises(ValueError, comsol_client.template_path, "hole", "round")
     _raises(ValueError, comsol_client.template_path, "disk", "rect")
-    assert comsol_client.THICKNESS_PARAM == {"hole": "t", "rib": "th"}
+    assert comsol_client.THICKNESS_PARAM == {"hole": "t", "rib": "th", "rib2": "t"}
+    assert name("rib2", "rect") == name("rib2") == "omc_unitcell_rib2.mph"
+    _raises(ValueError, comsol_client.template_path, "rib2", "wedge")
     # a template that is not built: clear error with the build step
     real = comsol_client._COMSOL_DIR
     comsol_client._COMSOL_DIR = os.path.join(real, "no_such_dir")
@@ -282,7 +284,8 @@ def test_hole_comsol_loop_ids_and_default():
     assert loop._make_id(p, "wedge", 2.40) == legacy
     ids = {loop._make_id(p, xs, n) for xs in ("rect", "wedge") for n in (2.40, N)}
     assert len(ids) == 4 and legacy in ids
-    assert comsol_client.LEGACY_XSECT == {"hole": "wedge", "rib": "rect"}
+    assert comsol_client.LEGACY_XSECT == {"hole": "wedge", "rib": "rect",
+                                          "rib2": "rect"}
 
     # evaluate(): the parity family follows xsect; mechanics is untouched
     calls = []

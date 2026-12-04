@@ -46,3 +46,21 @@ scoring:
   # target-frequency penalties (keep gaps in the right spectral range)
   lambda_optical_freq: 1.0
   lambda_mech_freq: 1.0
+
+# Rib2 cell only (celltype: rib2; src/objective_rib.rib2_score, score
+# version rib2-v1). MECHANICS ONLY (optical: none), complete mechanical gap
+# (sym + antisym studies of comsol/omc_unitcell_rib2.mph).
+#   df   = G_m * f_m          complete-gap width [GHz]
+#   S    = df - max(0, g_min - df)^2 / g_min
+#          - lambda_mech_window * (max(0, (f_lo - f_m)/f_lo)^2
+#                                + max(0, (f_m - f_hi)/f_hi)^2)
+# G_m = (f_upper - f_lower)/f_m, f_m = gap centre [GHz], g_min =
+# g_min_mech_GHz, [f_lo, f_hi] = mech_window_GHz. The window term applies
+# only when a gap exists; with no gap S = -g_min. S is floored at -9000
+# (sentinels: infeasible / unfabricable -10000, mech solve failed -9500).
+# Same mechanical term as the hole score v6. A run config may override any
+# key with its own scoring_rib2 block.
+scoring_rib2:
+  g_min_mech_GHz: 1.6              # complete-gap width below which the shortfall penalty acts
+  mech_window_GHz: [5.0, 10.0]     # allowed range of the mechanical gap centre
+  lambda_mech_window: 2000.0       # gap centre outside that range
