@@ -152,6 +152,11 @@ elseif strcmp(P.celltype,'cross_strip')
     % than an "unknown celltype" error - without this branch a cross_strip run
     % would silently try to build a boomerang strip.
     [model,P] = buildCrossStrip(model,P);
+elseif strcmp(P.celltype,'rib2')
+    % Elliptical edge-notch cell (Python celltype 'rib2'). Mechanics only:
+    % validateRib2Params, called by the builder, rejects P.run_optical and
+    % P.fixed_bc. Must sit before the bare else (boomerang fallthrough).
+    [model,P] = buildRib2UnitCell(model,P);
 else
     [model,P] = buildBoomerangStrip_3D(model,P);
 end
@@ -413,6 +418,21 @@ end
 if strcmp(P.celltype,'rib') && eveny == 0
     symBCs2.active(false);
     asymBCs2.active(false);
+end
+% rib2: the same for both cuts. With P.mbeveny = 0 (P.mbevenz = 0)
+% buildRib2UnitCell builds the full y (z) extent and creates no
+% 'yboundaries' ('ZsymSel'), so the matching pair would sit active with an
+% empty selection. evenz = 0 with eveny = +-1 is the Python template's own
+% configuration (TwoSymPlanes = 0, zSymCondition = 0).
+if strcmp(P.celltype,'rib2')
+    if eveny == 0
+        symBCs2.active(false);
+        asymBCs2.active(false);
+    end
+    if evenz == 0
+        symBCs.active(false);
+        asymBCs.active(false);
+    end
 end
 
 

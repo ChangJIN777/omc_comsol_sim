@@ -165,6 +165,22 @@ if ~isfield(P,'fileBase')
             fBase = [P.prefname,'_',fBase];
         end
         P.fileBase = fBase;
+    elseif strcmp(P.celltype,'rib2')
+        % Elliptical edge-notch cell (buildRib2UnitCell). Values after
+        % defaults. The labels are the Python rib2 names: w = P.beamW (full
+        % width), hx/hy = P.notchHx/P.notchHy (notch SEMI-axes, not the
+        % 'hole' cell's diameters), th = P.th, rxt = P.rxtal.
+        Pv = rib2DefaultParams(P);
+        fBase = ['rib2_','a_',num2str(Pv.a*1e9,'%.0f'),'nm_',...
+            'w_',num2str(Pv.beamW*1e9,'%.0f'),'nm_', ...
+            'hx_',num2str(Pv.notchHx*1e9,'%.0f'),'nm_', ...
+            'hy_',num2str(Pv.notchHy*1e9,'%.0f'),'nm_', ...
+            'th_',num2str(Pv.th*1e9,'%.0f'),'nm_', ...
+            'rxt_',num2str(Pv.rxtal,'%.0f'),'_'];
+        if isfield(P,'prefname')
+            fBase = [P.prefname,'_',fBase];
+        end
+        P.fileBase = fBase;
     end
 end
 fBase = P.fileBase;
@@ -592,6 +608,14 @@ if isempty(dir([datLoc,fBase,'_bds.mat']))
                 'd = ',num2str(Pv.d*180/pi,'%.0f'),'deg, ',...
                 'r1 = ',num2str(Pv.r1*1e9,'%.0f'),'nm, ',...
                 'r2 = ',num2str(Pv.r2*1e9,'%.0f'),'nm']};
+        elseif strcmp(P.celltype,'rib2')
+            Pv = rib2DefaultParams(P);
+            bandtitle = {['a = ',num2str(Pv.a*1e9,'%.0f'),'nm, ',...
+                'w = ',num2str(Pv.beamW*1e9,'%.0f'),'nm, ',...
+                'hx = ',num2str(Pv.notchHx*1e9,'%.0f'),'nm, ',...
+                'hy = ',num2str(Pv.notchHy*1e9,'%.0f'),'nm'];
+                ['th = ',num2str(Pv.th*1e9,'%.0f'),'nm, ',...
+                'rxt = ',num2str(Pv.rxtal,'%.0f'),'deg']};
         end
         title(bandtitle);
         box on

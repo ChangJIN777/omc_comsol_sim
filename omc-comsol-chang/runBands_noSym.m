@@ -81,6 +81,22 @@ elseif strcmp(P.celltype,'rib')
              'P.run_optical = 0 for mechanical bands.']);
     end
     [model,P] = buildRibUnitCell_LN(model,P);
+elseif strcmp(P.celltype,'rib2')
+    % Elliptical edge-notch cell. This runner applies no z condition and
+    % only an EVEN y condition, so refuse the builder settings it would
+    % silently get wrong: a z cut (free z = 0 face) or odd y.
+    if isfield(P,'mbevenz') && P.mbevenz ~= 0
+        error('runBands_noSym:rib2ZSym', ...
+            ['P.mbevenz = %g would build only z >= 0, but runBands_noSym ' ...
+             'puts no condition on z = 0. Set P.mbevenz = 0.'], P.mbevenz);
+    end
+    if P.mbeveny < 0
+        error('runBands_noSym:rib2OddY', ...
+            ['runBands_noSym applies only a Symmetry (even) condition on ' ...
+             'y = 0; P.mbeveny = %g would be solved as even. Use ' ...
+             'P.mbeveny = 0 or 1, or solveBands for odd y.'], P.mbeveny);
+    end
+    [model,P] = buildRib2UnitCell(model,P);
 else
     [model,P] = buildBoomerangStrip_3D(model,P);
 end

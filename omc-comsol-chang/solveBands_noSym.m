@@ -32,6 +32,21 @@ if ~isfield(P,'fileBase')
             fBase = [P.prefname,'_',fBase];
         end
         P.fileBase = fBase;
+    elseif strcmp(P.celltype,'rib2')
+        % Same fields as solveBands' rib2 name, with a 'rib2_noSym_' prefix so
+        % that a solveBands result in the same datLoc is never taken for this
+        % one (both solvers skip the solve when <fileBase>_bds.mat exists).
+        Pv = rib2DefaultParams(P);
+        fBase = ['rib2_noSym_','a_',num2str(Pv.a*1e9,'%.0f'),'nm_',...
+            'w_',num2str(Pv.beamW*1e9,'%.0f'),'nm_', ...
+            'hx_',num2str(Pv.notchHx*1e9,'%.0f'),'nm_', ...
+            'hy_',num2str(Pv.notchHy*1e9,'%.0f'),'nm_', ...
+            'th_',num2str(Pv.th*1e9,'%.0f'),'nm_', ...
+            'rxt_',num2str(Pv.rxtal,'%.0f'),'_'];
+        if isfield(P,'prefname')
+            fBase = [P.prefname,'_',fBase];
+        end
+        P.fileBase = fBase;
     end
 end
 fBase = P.fileBase;
