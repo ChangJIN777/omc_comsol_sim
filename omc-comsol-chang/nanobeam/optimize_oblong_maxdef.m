@@ -100,8 +100,8 @@ hy_0 = 495e-9;      % nominal mirror hole width
 % --- starting point (same as sweep centre) ---
 % hy ~ (1-maxdef)^(1+oblong), hx ~ (1-maxdef)^(1-oblong).
 % oblong=0 -> equal scaling; oblong=1 -> hx constant, only hy shrinks.
-oblong_0 = 1.15;
-maxdef_0 = 0.16;
+oblong_0 = 1.93;
+maxdef_0 = 0.1764;
 defectAspectRatio_0 = (hy_0/hx_0) * (1-maxdef_0)^(2*oblong_0);  % hy/hx * (1-maxdef)^(2*oblong)
 
 % --- defectAspectRatio box constraints (dimensionless) ---
@@ -253,7 +253,7 @@ P.hx  = hx_0;       % nominal mirror hole height (m) - set in TUNABLE KNOBS
 P.hy  = hy_0;       % nominal mirror hole width  (m) - set in TUNABLE KNOBS
 
 P.nholes    = 18;   % number of holes in half-beam
-P.ndef      = 6;    % number of holes in half-defect region
+P.ndef      = 5;    % number of holes in half-defect region
 P.maxdef    = maxdef_0;  % start value (22 %) — overwritten every evaluation
 P.oblong    = oblong_0;  % start value — overwritten every evaluation
 P.taperFunc = 'cubic';
