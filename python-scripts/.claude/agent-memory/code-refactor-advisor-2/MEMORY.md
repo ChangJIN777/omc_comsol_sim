@@ -1,0 +1,5 @@
+- [Windows cp1252 text I/O](project_windows_cp1252.md) — loop runs on Win Py3.14 cp1252 + Mac; utf-8 opens, PYTHONIOENCODING for child procs
+- [User: OMC physicist](user_physicist_omc.md) — diamond OMC nanobeam physicist; wants derivations tied to code lines, doc-only tasks on MATLAB tree
+- [CalcGOM decisions](project_calcgom_decisions.md) — CalcGOM synced + |n·D|² fix on In_dev 2026-12-03; pre-fix gMB not comparable on curved faces
+- [COMSOL license](reference_comsol_license.md) — shared Harvard FNL 27005@license.seas.harvard.edu; SM/MEMS/ACO only 2 seats each, lmstat cmd
+- [rib2 cell](project_rib2_proposal.md) — 2026-12-03 rib2 decisions (t 250 fixed, 40 nm, complete gap, cubic, mech-only) implemented on In_dev

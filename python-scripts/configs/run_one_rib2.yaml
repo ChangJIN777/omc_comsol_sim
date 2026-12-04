@@ -19,7 +19,7 @@ celltype: rib2
 # a, w, hx, hy. With the bounds a 300-750, w 500-1500, hx 40-300, hy 50-500 nm
 # these give the template's own cell: a/w/hx/hy = 500/700/150/250 nm
 # (core w - 2*hy = 200 nm, tooth a - 2*hx = 200 nm). t is fixed (below).
-u: [0.444444, 0.2, 0.423077, 0.444444]
+u: [0.4792, 0.9509, 0.2883, 0.3253]
 
 optical: none            # must be none: rib2 has no optical model (any other
                          # value is an error)
@@ -32,8 +32,8 @@ rib2:
   mech_gap_mode: complete   # complete gap: mech sym + mech antisym, two solves
                             # per k (| sym | antisym). The record keeps the gap
                             # of every solved sector (mech_gaps).
-  n_k: 15                   # mechanical k-points, Gamma -> X
-  n_bands_mech: 12          # = eigenfrequencies per mechanical study in the
+  n_k: 10                   # mechanical k-points, Gamma -> X
+  n_bands_mech: 20          # = eigenfrequencies per mechanical study in the
                             # template (neigs 12, around 8 GHz). More than 12
                             # only adds NaN columns. Check mech_trusted_window_Hz
                             # in the record: if it does not cover the gap
