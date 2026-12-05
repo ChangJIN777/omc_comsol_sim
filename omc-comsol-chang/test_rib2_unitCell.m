@@ -19,12 +19,12 @@ clear P;
 P.xsect    = 'rect';
 P.beamMat  = 'diamond';     % read by runBands before the builder runs
 P.celltype = 'rib2';
-P.a        = 500e-9;        % period along the beam (x)
-P.beamW    = 700e-9;        % full outer width, tooth tip to tooth tip (y)
-P.th       = 220e-9;        % slab thickness (z). Template value; the Python
+P.a        = 515e-9;        % period along the beam (x)
+P.beamW    = 750e-9;        % full outer width, tooth tip to tooth tip (y)
+P.th       = 330e-9;        % slab thickness (z). Template value; the Python
                             % pipeline's default fixed_t is 250e-9.
-P.notchHx  = 150e-9;        % notch semi-axis along x (opening 2*notchHx = 300 nm)
-P.notchHy  = 250e-9;        % notch semi-axis along y = notch depth per wall
+P.notchHx  = 212e-9/2;        % notch semi-axis along x (opening 2*notchHx = 300 nm)
+P.notchHy  = 495e-9/2;        % notch semi-axis along y = notch depth per wall
                             % -> core beamW - 2*notchHy = 200 nm,
                             %    tooth a - 2*notchHx    = 200 nm
 P.minFeature = 40e-9;       % fabrication floor (bounds.yaml rib2); 0 = off
