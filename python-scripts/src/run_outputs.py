@@ -28,6 +28,10 @@ results/run_one/<record id>/, see run_dir_for):
                           sector,k_a_over_pi,band,freq_Hz,freq_THz,wavelength_nm
   mechanical_bands.csv    sector,k_a_over_pi,band,freq_Hz,freq_GHz
                           (band is 0-based, as in plot_mech_bands' bands.csv)
+  optical_bands.png       with plots=True (run_one: config `plots`, default
+  mechanical_bands.png      on): band diagram, one colour per sector, the
+                            scored gap of gaps.json shaded, the target of
+                            configs/targets.yaml dashed, light cone (optics)
 
 The band arrays come from `bands` (evaluate_candidate(bands_out=...), hole
 cell) or else from the record's own _k_o/_freqs_o, _k_m/_freqs_m (rib cell,
@@ -175,6 +179,106 @@ def _write_csv(path, stage, entry):
                     w.writerow(row)
 
 
+# ---- band plots ----------------------------------------------------------------
+
+# display unit of each domain for the plots: (scale from Hz, axis label)
+_PLOT_UNIT = dict(optical=(1e-12, "Frequency [THz]"),
+                  mechanical=(1e-9, "Frequency [GHz]"))
+# one colour per sector (rib: sym / antisym, ...)
+_SECTOR_COLORS = ("#1f5fa6", "#d1495b", "#2a9d8f", "#e9a23b", "#6a4c93",
+                  "#577590")
+
+
+def plot_targets():
+    """{stage: target frequency in Hz} from configs/targets.yaml, for the
+    dashed reference line of the plots; a stage is left out if unreadable."""
+    out = {}
+    try:
+        import yaml
+        with open(os.path.join(_ROOT, "configs", "targets.yaml"),
+                  encoding="utf-8") as fh:
+            t = yaml.safe_load(fh) or {}
+        nm = _finite((t.get("optical") or {}).get("target_wavelength_nm"))
+        ghz = _finite((t.get("mechanical") or {}).get("target_frequency_GHz"))
+        if nm and nm > 0:
+            out["optical"] = C0 / (nm * 1e-9)
+        if ghz and ghz > 0:
+            out["mechanical"] = ghz * 1e9
+    except Exception:
+        pass
+    return out
+
+
+def _write_png(path, stage, entry, gap, rec, target_hz=None):
+    """Band diagram of one domain: every band of every sector (one colour per
+    sector), the scored gap of gaps.json shaded, the light cone (optics) and
+    the target frequency (dashed). matplotlib's object API only: no pyplot,
+    so no global backend or open figures are left behind."""
+    from matplotlib.figure import Figure     # ImportError -> reported by caller
+    scale, ylabel = _PLOT_UNIT[stage]
+    k = entry["k_frac"]
+    fig = Figure(figsize=(6.4, 5.0))
+    ax = fig.add_subplot()
+    multi = len(entry["sectors"]) > 1
+    for i, (name, b) in enumerate(entry["sectors"].items()):
+        color = _SECTOR_COLORS[i % len(_SECTOR_COLORS)]
+        # columns as the backend stored them (ascending per k there); a
+        # re-sort would shift a band into the next column wherever one is NaN
+        f = b * scale
+        for j in range(f.shape[1]):
+            ax.plot(k, f[:, j], "-o", color=color, lw=1.4, ms=2.5,
+                    label=name if multi and j == 0 else None)
+    x_lo, x_hi = min(0.0, float(np.nanmin(k))), max(1.0, float(np.nanmax(k)))
+    ax.set_xlim(x_lo, x_hi)
+    y_lo, y_hi = ax.get_ylim()
+
+    # the scored gap, exactly as gaps.json reports it
+    G, fc = gap.get("normalized_gap"), gap.get("f_center_Hz")
+    lo, hi = gap.get("f_lower_Hz"), gap.get("f_upper_Hz")
+    if gap.get("found") and (lo is None or hi is None) and G and fc:
+        lo, hi = fc * (1 - G / 2), fc * (1 + G / 2)
+    if gap.get("found") and lo is not None and hi is not None and hi > lo:
+        ax.axhspan(lo * scale, hi * scale, color="#ffd27f", alpha=0.55,
+                   zorder=0, label="scored gap")
+        y_lo, y_hi = min(y_lo, lo * scale), max(y_hi, hi * scale)
+
+    if target_hz:
+        t_lbl = ("target %.0f nm" % (C0 / target_hz * 1e9) if stage == "optical"
+                 else "target %g GHz" % (target_hz * 1e-9))
+        ax.axhline(target_hz * scale, ls="--", color="grey", lw=1, label=t_lbl)
+
+    # light cone of a 1D-periodic beam in air: f > c*k/(2*pi), k = k_frac*pi/a
+    a = _finite(entry.get("a"))
+    if stage == "optical" and a and a > 0:
+        kk = np.linspace(x_lo, x_hi, 200)
+        ax.fill_between(kk, C0 * kk / (2 * a) * scale, y_hi,
+                        color="0.6", alpha=0.25, lw=0, zorder=0,
+                        label="light cone")
+    ax.set_ylim(y_lo, y_hi)
+
+    if G is not None and G > 0 and fc:
+        where = ("%.0f nm" % (C0 / fc * 1e9) if stage == "optical"
+                 else "%.3g GHz" % (fc * 1e-9))
+        g_txt = "gap %.1f%% at %s" % (100 * G, where)
+    else:
+        g_txt = "no gap"
+    method = gap.get("gap_method")
+    backend = rec.get("optical_backend" if stage == "optical" else "mech_backend")
+    method = str(method) if method else ""
+    if len(method) > 60:
+        method = method[:57] + "..."
+    ax.set_title("%s bands (%s)  -  %s\n%s%s" % (
+        stage.capitalize(), backend, g_txt, rec.get("id"),
+        "  |  %s" % method if method else ""), fontsize=9)
+    ax.set_xlabel(r"Bloch wavevector  $k_z a/\pi$   ($\Gamma$ = 0, X = 1)")
+    ax.set_ylabel(ylabel)
+    ax.grid(alpha=0.3)
+    if ax.get_legend_handles_labels()[1]:
+        ax.legend(loc="best", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+
+
 # ---- gap summary ---------------------------------------------------------------
 
 def _finite(x):
@@ -272,8 +376,10 @@ def gaps_document(rec, sets, band_files, errors):
 
 # ---- entry point ---------------------------------------------------------------
 
-def write_run_outputs(rec, run_dir, bands=None):
-    """Write gaps.json and the band files of one record into run_dir.
+def write_run_outputs(rec, run_dir, bands=None, plots=False):
+    """Write gaps.json and the band files of one record into run_dir; with
+    plots=True also <stage>_bands.png (needs matplotlib; shades the gap
+    gaps.json reports).
 
     Returns (paths written, error messages). Never raises for a file that
     cannot be written; only an unusable run_dir is reported the same way.
@@ -287,15 +393,22 @@ def write_run_outputs(rec, run_dir, bands=None):
         sets = band_sets(rec, bands)
     except Exception as e:      # malformed arrays: still write gaps.json
         sets, errors = {s: None for s in STAGES}, ["band arrays: %r" % e]
+    targets = plot_targets() if plots else {}
     band_files = {}
     for stage in STAGES:
         entry = sets.get(stage)
         written = []
+        png = None
+        if plots:
+            def png(p, stage=stage, entry=entry):
+                _write_png(p, stage, entry, gap_summary(rec, stage, entry),
+                           rec, targets.get(stage))
         for ext, writer in (("npz", lambda p: _write_npz(p, stage, entry, rec)),
-                            ("csv", lambda p: _write_csv(p, stage, entry))):
+                            ("csv", lambda p: _write_csv(p, stage, entry)),
+                            ("png", png)):
             path = os.path.join(run_dir, "%s_bands.%s" % (stage, ext))
             try:
-                if entry is None:           # stale file of an earlier run
+                if entry is None or writer is None:  # stale file of an earlier run
                     if os.path.exists(path):
                         os.remove(path)
                     continue

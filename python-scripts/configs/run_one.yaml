@@ -8,7 +8,16 @@
 # (a, w, hx, hy, t) via src/geometry.py:u_to_geometry -- see configs/bounds.yaml
 # for the physical ranges. A legacy 4-value form (ua uw uhx uhy) is also accepted
 # and pins thickness t to its minimum (t = t_min).
-u: [0.4792, 0.9509, 0.2883, 0.3253, 0.5023]   # normalized design variables (ua, uw, uhx, uhy, ut)
+# Best of results/opt_results_t5d_rect_v4.json (progress_rect_v4.txt), record
+# opt_733199ec40ba: a=640 w=880 hx=201 hy=263 t=251 nm; G_o 21.2% at 1547 nm,
+# G_m 29.9% at 5.45 GHz (tidy3d x_only + comsol "mech sym", score v6 +1.83).
+u: [
+      0.47923723805897894,
+      0.9509180085949489,
+      0.2883217768638513,
+      0.3253380445649806,
+      0.5022935238282086
+    ]   # normalized design variables (ua, uw, uhx, uhy, ut)
 
 optical: tidy3d       # optical backend: surrogate | mpb | comsol | tidy3d
 mech: comsol     # mechanical backend: comsol | surrogate_stub

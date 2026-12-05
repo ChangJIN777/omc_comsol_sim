@@ -24,9 +24,12 @@ relative to python-scripts/; see src/run_outputs.py for the formats):
   gaps.json                              always, whatever the status
   optical_bands.npz, optical_bands.csv   when optics ran (k, every band, Hz)
   mechanical_bands.npz, .csv             when mechanics ran
+  optical_bands.png, mechanical_bands.png  band diagrams with the scored gap
+                                         (the one in gaps.json) shaded; on by
+                                         default, `plots: false` turns them off
 The .npz files have the k_frac / freqs_hz keys of scripts/plot_bands.py. The
-paths are printed to stderr (unless quiet); a file that cannot be written is
-reported there and never stops the run.
+paths are printed to stderr (unless quiet); a file that cannot be written
+(e.g. a plot without matplotlib) is reported there and never stops the run.
 """
 import argparse
 import json
@@ -80,6 +83,8 @@ def main():
     xsect = cfg.get("xsect")
     # Optional: root of the per-run band/gap folders (absent = results/run_one).
     out_root = resolve_out_dir(cfg.get("out_dir"))
+    # Optional: band-diagram PNGs next to the band files (absent = on).
+    plots = bool(cfg.get("plots", True))
 
     if celltype == "hole":
         if len(u) not in (4, 5):
@@ -110,7 +115,8 @@ def main():
     # band structure + gap files; the record is saved already, so nothing
     # here may stop the run
     try:
-        paths, errors = write_run_outputs(rec, run_dir_for(out_root, rec), bands)
+        paths, errors = write_run_outputs(rec, run_dir_for(out_root, rec), bands,
+                                          plots=plots)
     except Exception as e:  # pragma: no cover - write_run_outputs catches its own
         paths, errors = [], [repr(e)]
     if not quiet:
