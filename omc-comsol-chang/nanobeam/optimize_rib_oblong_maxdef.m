@@ -149,7 +149,7 @@ wm_0 = 1300e-9;     % rib tip-to-tip width at the mirror cells
 % w ~ (1-maxdef)^(1+oblong), t ~ (1-maxdef)^(1-oblong).
 % oblong = 0 -> t and w scale like a; oblong < -1 -> ribs lengthen and
 % narrow toward the centre; oblong > 1 -> ribs shorten and widen.
-oblong_0 = 1;
+oblong_0 = -1;
 maxdef_0 = 0.1765;
 mirrorAspectRatio   = wm_0 / t_0;                                        % 4.643
 defectAspectRatio_0 = dARofOblong(oblong_0, maxdef_0, mirrorAspectRatio); % 3.149
@@ -171,13 +171,13 @@ defectAspectRatio_0 = dARofOblong(oblong_0, maxdef_0, mirrorAspectRatio); % 3.14
 % Alternatives: [-2.5, 1.5] is the widest box that is 100 % buildable
 % (0.35 nm margin), but it stops 0.5 below the start design; [-3, 3] gives
 % 91.7 %, [-5, 2] 89.1 %.
-OPT.oblong_min = -4;
-OPT.oblong_max = 4;
+OPT.oblong_min = -5;
+OPT.oblong_max = 5;
 
 % --- maxdef box constraints (dimensionless, 0-<1) ---
 % Absolute, not fractions of maxdef_0, so the box does not move if the start
 % point is retuned.
-OPT.maxdef_min = 0.01;
+OPT.maxdef_min = 0;
 OPT.maxdef_max = 0.50;
 
 % --- target mechanical frequency (solver eigen-shift, P.freq) ---
@@ -221,7 +221,7 @@ OPT.optimizer = 'bayesopt';
 %                remote workstation cannot be launched by MATLAB).
 OPT.useStore     = 1;
 OPT.storeBackend = 'jsonl';
-OPT.runId        = 'ribOblongMaxdef_trial5_45degCrystalAxisRotated';
+OPT.runId        = 'ribOblongMaxdef_trial5_45degCrystalAxisRotated_trial2';
 OPT.dbPath       = fullfile('.', 'test', '1D_OMC_rib', 'optim_runs.sqlite3');
 OPT.resume       = 1;
 
@@ -337,7 +337,7 @@ P.d = 0;            % sidewall angle (rad); d ~= 0 needs r1 = r2 = 0
 
 P.ncellHalf = 30;
 P.ribatctr  = 1;    % rib at the cavity centre
-P.ndef      = 10;
+P.ndef      = 7;
 P.maxdef    = maxdef_0;     % start value - overwritten every evaluation
 P.taperFunc = 'cubic';
 P.taperConvention = 'centerspacing';
