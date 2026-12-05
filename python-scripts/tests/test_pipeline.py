@@ -926,8 +926,10 @@ def test_run_one_writes_band_and_gap_files():
         rec, err = _run_one(tmp, u=[0.5, 0.6, 0.5, 0.6])
         assert rec["status"] == "success"
         run_dir = os.path.join(tmp, "out", rec["id"])
-        assert sorted(os.listdir(run_dir)) == [
-            "gaps.json", "optical_bands.csv", "optical_bands.npz"]
+        expected = ["gaps.json", "optical_bands.csv", "optical_bands.npz"]
+        if _has_matplotlib():                       # plots on by default
+            expected.append("optical_bands.png")
+        assert sorted(os.listdir(run_dir)) == expected
         assert os.path.join(run_dir, "optical_bands.npz") in err   # paths on stderr
         with open(os.path.join(run_dir, "gaps.json"), encoding="utf-8") as fh:
             doc = json.load(fh)
@@ -1035,6 +1037,60 @@ def test_run_outputs_from_record_arrays_and_failures():
         paths, errors = write_run_outputs(rec, os.path.join(blocker, "sub"))
         assert paths == [] and len(errors) == 1
 
+
+
+def _has_matplotlib():
+    try:
+        import matplotlib  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def test_run_outputs_band_plots():
+    """plots=True adds a valid PNG per domain with bands, listed in gaps.json;
+    a domain without bands loses a stale PNG; plots=False writes none and
+    removes earlier ones."""
+    from run_outputs import write_run_outputs, plot_targets
+    if not _has_matplotlib():
+        print("  (skipped: matplotlib not installed)")
+        return
+    assert abs(plot_targets()["mechanical"] - 8e9) < 1.0
+    k = [0.5, 0.75, 1.0]
+    gap = dict(found=True, normalized_gap=0.164, f_lower=7.8e9, f_upper=9.2e9,
+               f_center=8.5e9)
+    rec = dict(id="cand_plot", status="success", celltype="rib",
+               params=dict(a=570e-9), optical_backend="tidy3d",
+               mech_backend="comsol", optical_gap=0.2, mechanical_gap=0.164,
+               optical_center_frequency=195e12, mechanical_center_frequency=8.5e9,
+               mech_gap_mode="complete", mech_gaps=dict(complete=gap),
+               optical_gap_detail=dict(found=True, normalized_gap=0.2,
+                                       f_lower=175.5e12, f_upper=214.5e12,
+                                       f_center=195e12),
+               _k_o=[0.9, 1.0], _freqs_o=[[170e12, None], [175.5e12, 214.5e12]],
+               _k_m=k, _freqs_m=dict(sym=[[7e9, 9e9], [7.5e9, None], [7.8e9, 9.2e9]],
+                                     antisym=[[6e9], [6.5e9], [6.9e9]]))
+    with tempfile.TemporaryDirectory() as tmp:
+        paths, errors = write_run_outputs(rec, tmp, plots=True)
+        assert errors == [] and len(paths) == 7
+        for stage in ("optical", "mechanical"):
+            with open(os.path.join(tmp, stage + "_bands.png"), "rb") as fh:
+                assert fh.read(8) == b"\x89PNG\r\n\x1a\n"
+        with open(os.path.join(tmp, "gaps.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        assert doc["band_files"]["mechanical"]["files"] == [
+            "mechanical_bands.npz", "mechanical_bands.csv", "mechanical_bands.png"]
+
+        failed = {key: v for key, v in rec.items() if key not in ("_k_m", "_freqs_m",
+                                                                  "mech_gaps")}
+        failed.update(status="mech_failed", mechanical_gap=0.0,
+                      mechanical_center_frequency=0.0)
+        paths, errors = write_run_outputs(failed, tmp, plots=True)
+        assert errors == [] and sorted(os.listdir(tmp)) == [
+            "gaps.json", "optical_bands.csv", "optical_bands.npz",
+            "optical_bands.png"]
+        paths, errors = write_run_outputs(failed, tmp)        # plots off
+        assert errors == [] and "optical_bands.png" not in os.listdir(tmp)
 
 # ---- rib2 cell (celltype="rib2": elliptical edge notches, mechanics only) ----
 RIB2_CELL = dict(a=500e-9, w=700e-9, t=250e-9, hx=150e-9, hy=250e-9)
@@ -1720,6 +1776,7 @@ if __name__ == "__main__":
     test_hole_loop_fixed_t()
     test_run_one_writes_band_and_gap_files()
     test_run_outputs_from_record_arrays_and_failures()
+    test_run_outputs_band_plots()
     test_rib2_geometry_mapping_feasibility_fabricability()
     test_rib2_objective_with_fake_comsol()
     test_rib2_ids_depend_on_thickness_and_never_collide()
