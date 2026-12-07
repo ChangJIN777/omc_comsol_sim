@@ -10,7 +10,7 @@ thisDir = fileparts(mfilename('fullpath'));
 if isempty(thisDir), thisDir = pwd; end
 addpath(fileparts(thisDir), '-end');    % root helpers; this folder's copies still win
 
-stage = 'geom';     % 'geom' = v0: tables + plot + COMSOL geometry, no solve
+stage = 'run';     % 'geom' = v0: tables + plot + COMSOL geometry, no solve
                     % 'run'  = v1/v2 through RunNanobeamFEM
 
 %% geometry
@@ -81,7 +81,7 @@ P.rethrowErrors = 1;                        % do not swallow errors in RunNanobe
 P.mevenx = 0 + 1*P.symX;                    % full x: 0. symX: +-1
 P.meveny = 1;
 P.mevenz = 1;
-P.freq   = 7e9;                             % TODO: centre of the rib2 gap (test_rib2_unitCell)
+P.freq   = 8.65e9;                             % TODO: centre of the rib2 gap (test_rib2_unitCell)
 P.mneigs = 40;                              % no x parity filter + PML modes
 P.mMesh  = 3;
 P.mAdjMesh = 1;
