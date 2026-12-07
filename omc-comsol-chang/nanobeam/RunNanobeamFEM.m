@@ -73,6 +73,10 @@ try
             P = createRibCavityGeom(P);                     % rib cavity (rib arrays)
             PlotDefectCells(P);                             % plots rib taper + outline
             saveas(gcf,[datLoc,P.fileBase,'_geom.png']);
+        elseif isfield(P,'celltype') && strcmp(P.celltype,'holeRib2')
+            P = createHoleRib2Geom(P);                      % holey cavity + rib2 shield sections
+            PlotDefectCells(P);
+            saveas(gcf,[datLoc,P.fileBase,'_geom.png']);
         else
             % create beam-hole geometry by default
             if isfield(P,'asymCav') && P.asymCav && isfield(P,'PL')
@@ -126,6 +130,9 @@ try
         elseif isfield(P,'celltype') && strcmp(P.celltype,'rib')
             % rib cavity; Setup/Solve below are reused unchanged
             [model,P] = buildRibCavity(model,P);
+        elseif isfield(P,'celltype') && strcmp(P.celltype,'holeRib2')
+            % holey cavity + rib2 shield sections; Setup/Solve below are reused
+            [model,P] = buildHoleRib2Cavity(model,P);
         else
             [model,P] = BuildNanobeamFEM(model,P);              % generates nanobeam in COMSOL
         end
@@ -167,7 +174,16 @@ try
     %% Calculate coupling(s) - optomechanical, strain
     % optomechanical coupling
     if P.calcG
-        [ds,model] = CalcGOM(ds,model,1,ds.mfem.locInd);
+        % P.gomOptMode: optical solution number, or 'maxQ'. Default 1, as before.
+        oSel = 1;
+        if isfield(P,'gomOptMode') && ~isempty(P.gomOptMode)
+            if ischar(P.gomOptMode) && strcmp(P.gomOptMode,'maxQ')
+                [~,oSel] = max(ds.ofem.QAll);
+            else
+                oSel = P.gomOptMode;
+            end
+        end
+        [ds,model] = CalcGOM(ds,model,oSel,ds.mfem.locInd);
     end
     
     %% select modes
@@ -351,6 +367,9 @@ catch lasterror % if geometry cannot be fabbed
     
     % mphsave(model,[datLoc,'error_',P.fileBase,'.mph']);
     save([datLoc,'error_',P.fileBase,'.mat'],'ds');
+    if isfield(P,'rethrowErrors') && P.rethrowErrors
+        rethrow(lasterror);
+    end
 end
 
 tEnd = toc(tStart);

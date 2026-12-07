@@ -48,6 +48,59 @@ if isfield(P,'celltype') && strcmp(P.celltype,'rib')
     return
 end
 
+%% holeRib2: holey cavity with rib2 shield sections (createHoleRib2Geom)
+% Top: outline, holes and notches (NOT to scale in y). Bottom: per-hole and
+% per-cell dimensions against x.
+if isfield(P,'celltype') && strcmp(P.celltype,'holeRib2')
+    D = P.dev;
+    figure;
+    bx = axes('position',[0.08 0.58 0.88 0.36]);
+    hold(bx,'on')
+    for b = 1:numel(D.blocks)
+        col = 'k';
+        if D.blocks(b).isShield, col = 'b'; end
+        plot(bx,D.blocks(b).x*1e6,D.blocks(b).hw*1e6,col, ...
+                D.blocks(b).x*1e6,-D.blocks(b).hw*1e6,col);
+        plot(bx,D.blocks(b).x(1)*[1 1]*1e6,D.blocks(b).hw(1)*[-1 1]*1e6,':','color',[.6 .6 .6]);
+    end
+    for k = 1:size(D.holes,1)
+        rectangle(bx,'Position',[D.holes(k,1)-D.holes(k,2)/2, -D.holes(k,3)/2, ...
+            D.holes(k,2), D.holes(k,3)]*1e6,'Curvature',[1 1],'EdgeColor','k');
+    end
+    for k = 1:size(D.notch,1)
+        for sgn = [-1 1]
+            rectangle(bx,'Position',[D.notch(k,1)-D.notch(k,3), sgn*D.notch(k,2)-D.notch(k,4), ...
+                2*D.notch(k,3), 2*D.notch(k,4)]*1e6,'Curvature',[1 1],'EdgeColor','b');
+        end
+    end
+    axis(bx,'tight'); ylim(bx,0.7*D.wMax*[-1 1]*1e6);
+    ylabel(bx,'y (\mum)');
+    title(bx,sprintf('holeRib2: %d holes, %d rib2 cells, x = %.3f ... %.3f \\mum, symX = %d', ...
+        size(D.holes,1), size(D.notch,1), D.xL*1e6, D.xR*1e6, D.symX));
+    hold(bx,'off'); box(bx,'on');
+
+    ax = axes('position',[0.08 0.1 0.88 0.36]);
+    hold(ax,'on')
+    leg = {};
+    if ~isempty(D.holes)            % no holes in a shield-only device (P.cav = [])
+        plot(ax,D.holes(:,1)*1e6,D.holeLat*1e9,'-ks','MarkerSize',4);
+        plot(ax,D.holes(:,1)*1e6,D.holes(:,2)*1e9,'-s','color',[0 102 51]/255,'MarkerSize',4);
+        plot(ax,D.holes(:,1)*1e6,D.holes(:,3)*1e9,'-bs','MarkerSize',4);
+        leg = {'hole a','hole h_x','hole h_y'};
+    end
+    if ~isempty(D.cells)
+        plot(ax,D.cells(:,1)*1e6,D.cells(:,2)*1e9,'k.');
+        plot(ax,D.cells(:,1)*1e6,2*D.cells(:,3)*1e9,'.','color',[0 102 51]/255);
+        plot(ax,D.cells(:,1)*1e6,D.cells(:,4)*1e9,'b.');
+        leg = [leg, {'rib2 a','notch opening 2h_x','notch depth h_y'}];
+    end
+    xlabel(ax,'x (\mum)'); ylabel(ax,'nm');
+    legend(ax,leg,'location','eastoutside');
+    xlim(ax,xlim(bx));
+    hold(ax,'off'); box(ax,'on');
+    return
+end
+
 %% Geometry parameters
 
 %a = P.ahole;

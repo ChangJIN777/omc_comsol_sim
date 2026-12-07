@@ -37,6 +37,11 @@ if P.solveMech
     mneigs = P.mneigs;      % no. of mechanical eigenmodes to solve for
     freq = P.freq;          % target mechanical frequency
     bdom = mfem.dia_domind; % domain index for diamond
+    % mfem.dia_domind includes the PML when P.solveMechPML = 1. A builder that
+    % sets P.domSel.mechPost keeps the PML out of locRatio / meff / xzpf.
+    if isfield(P,'domSel') && isfield(P.domSel,'mechPost') && ~isempty(P.domSel.mechPost)
+        bdom = P.domSel.mechPost;
+    end
 end
 
 % study, solver, physics tags; geometry name
@@ -203,7 +208,9 @@ ofem.fOAll = c./ofem.lambdaAll;
 ofem.QAll = (-oPValIm)./(2*oPValRe);
 
 % extract results for high-Q optical modes
-ofem.hiQSol = find(ofem.QAll>1e4);
+oQmin = 1e4;
+if isfield(P,'oQmin') && ~isempty(P.oQmin), oQmin = P.oQmin; end
+ofem.hiQSol = find(ofem.QAll>oQmin);
 ofem.lambda = ofem.lambdaAll(ofem.hiQSol);
 ofem.Q = ofem.QAll(ofem.hiQSol);
 
@@ -393,7 +400,9 @@ mfem.freqsC = mfem.PVals/(2*pi);
 mfem.freqs = abs(mPValIm)/(2*pi);   % mechanical frequencies
 
 % mechanical quality factor (radiation loss via PML)
-if isfield(P,'solveMechPML') && P.solveMechPML
+if (isfield(P,'solveMechPML') && P.solveMechPML) || ...
+        (isfield(P,'celltype') && strcmp(P.celltype,'holeRib2') && ...
+         isfield(P,'mEndBC') && strcmp(P.mEndBC,'lowreflecting'))
     mfem.QAll = abs(mPValIm) ./ (2*abs(mPValRe));
 end
 
@@ -520,6 +529,7 @@ function applyMeshOverrides(model, mesh, geomname, P)
 % first, bail out if none of them fired, then create.
 
 isCrossShield = isfield(P,'celltype') && strcmp(P.celltype,'crossShield');
+isHoleRib2    = isfield(P,'celltype') && strcmp(P.celltype,'holeRib2');
 hasDomSel     = isfield(P,'domSel');
 
 % --- PML -----------------------------------------------------------------
@@ -530,7 +540,7 @@ usePMLdiv = false;
 doSweep   = false;
 if isfield(P,'solveMechPML') && P.solveMechPML && ...
         hasDomSel && isfield(P.domSel,'PML') && ~isempty(P.domSel.PML)
-    usePMLdiv = isCrossShield && ...
+    usePMLdiv = (isCrossShield || isHoleRib2) && ...
                 isfield(P,'PMLmeshDiv') && ~isempty(P.PMLmeshDiv) && ...
                 P.PMLmeshDiv > 0 && isfield(P,'PMLLen');
     doPML = usePMLdiv || isfield(P,'PMLmesh');
@@ -565,7 +575,8 @@ end
 % the difference rather than relying on Size-node ordering.
 doBeam   = false;
 beamOnly = [];
-if isCrossShield && hasDomSel && ...
+if (isCrossShield || (isHoleRib2 && isfield(P,'beamHmax') && ~isempty(P.beamHmax))) && ...
+        hasDomSel && ...
         isfield(P.domSel,'beam') && ~isempty(P.domSel.beam)
     beamOnly = P.domSel.beam;
     if isfield(P.domSel,'shield') && ~isempty(P.domSel.shield)

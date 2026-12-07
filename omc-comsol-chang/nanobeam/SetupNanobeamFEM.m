@@ -176,6 +176,11 @@ bMat_ref.set('n', ofem.n{2});
 
 % apply material to each domain
 ofem.dia_domind = P.domSel.beam;
+% A builder may restrict the optical solid to the part inside the air
+% (P.domSel.beamOpt); absent = the whole beam, as before.
+if isfield(P.domSel,'beamOpt') && ~isempty(P.domSel.beamOpt)
+    ofem.dia_domind = P.domSel.beamOpt;
+end
 if ~P.solveMech
     bMat.selection.geom(geomname, 3);    %to select domain
     bMat.selection.set(ofem.dia_domind);

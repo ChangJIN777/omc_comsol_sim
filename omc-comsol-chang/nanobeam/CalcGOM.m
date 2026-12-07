@@ -75,13 +75,19 @@ geomname = geomnames{1};
 beam = model.geom(geomname);
 
 % get boundaries on beam, not overlapping with symmetry planes
-model.geom(P.geomname).create('beamBndsAll','AdjacentSelection');
-model.geom(P.geomname).feature('beamBndsAll').set('entitydim',3);
-model.geom(P.geomname).feature('beamBndsAll').set('input','beamSel');
-model.geom(P.geomname).feature('beamBndsAll').set('outputdim',2);
-model.geom(P.geomname).feature('beamBndsAll').set('selkeep','on');
-beam.runCurrent;
-bndsM = model.selection([P.geomname,'_beamBndsAll']).inputEntities(); % get output entities
+if isfield(P,'bndSel') && isfield(P.bndSel,'gomBnd') && ~isempty(P.bndSel.gomBnd)
+    % builder-supplied surface: exterior faces of the optical-region beam,
+    % without interior joints and end caps (buildHoleRib2Cavity)
+    bndsM = P.bndSel.gomBnd(:);
+else
+    model.geom(P.geomname).create('beamBndsAll','AdjacentSelection');
+    model.geom(P.geomname).feature('beamBndsAll').set('entitydim',3);
+    model.geom(P.geomname).feature('beamBndsAll').set('input','beamSel');
+    model.geom(P.geomname).feature('beamBndsAll').set('outputdim',2);
+    model.geom(P.geomname).feature('beamBndsAll').set('selkeep','on');
+    beam.runCurrent;
+    bndsM = model.selection([P.geomname,'_beamBndsAll']).inputEntities(); % get output entities
+end
 
 % exclude symmetry planes
 if (abs(P.mevenx) && abs(P.oevenx))
@@ -165,7 +171,12 @@ cpl.Veff = (LV./LVmax)./((lambdaAll(oModes)./(2*n)).^3);   %norm to cubic eff wa
 
 %% Displacement normalization and zero-point displacement
 cpl.xzpf = mfem.xzpf;
-maxDisp = mphmax(model,'abs(solid.disp)','volume','dataset','mdset','selection','all','solnum',mModes);
+% same domain as meff / xzpf (SolveNanobeamFEM): without the PML when a builder says so
+dispSel = 'all';
+if isfield(P,'domSel') && isfield(P.domSel,'mechPost') && ~isempty(P.domSel.mechPost)
+    dispSel = P.domSel.mechPost;
+end
+maxDisp = mphmax(model,'abs(solid.disp)','volume','dataset','mdset','selection',dispSel,'solnum',mModes);
 
 %% Calculate g
 % initialize expressions for moving boundary integrand

@@ -123,6 +123,35 @@ elseif isfield(P,'celltype') && strcmp(P.celltype,'rib')
             P.fileBase = [P.fileBase,'_',symTags{k,2},num2str(P.(symTags{k,1}))];
         end
     end
+elseif isfield(P,'celltype') && strcmp(P.celltype,'holeRib2')
+    % holey cavity + rib2 shield sections (createHoleRib2Geom). Keep this branch
+    % identical in CreateFileBase.m and nanobeam/CreateFileBase.m. The geometry is
+    % named by a hash of its SOURCE (the JSON text, or the generator inputs after
+    % defaults), because this runs before the tables exist.
+    Pv = holeRib2DefaultParams(P);          % nanobeam/ must be on the path
+    if ~isfield(P,'xsect'), P.xsect = Pv.xsect; end
+    if ~isempty(Pv.geomJSON)
+        [~,jsonName] = fileparts(Pv.geomJSON);
+        srcStr = ['json_',jsonName,'_',holeRib2Hash(fileread(Pv.geomJSON))];
+    else
+        srcStr = ['gen_',holeRib2Hash(jsonencode({Pv.cav,Pv.rib2L,Pv.rib2R,Pv.lay}))];
+        if isempty(Pv.cav), srcStr = ['gen_noCav',srcStr(4:end)]; end   % shield-only device (P.cav = [])
+    end
+    if isfield(P,'solveMechPML') && P.solveMechPML && isfield(P,'PMLLen')
+        endStr = ['pml',num2str(P.PMLLen*1e9,'%.0f'),'nm'];
+    elseif isfield(P,'mEndBC') && strcmp(P.mEndBC,'lowreflecting')
+        endStr = 'lr';
+    else
+        endStr = 'fx';
+    end
+    P.fileBase = ['holeRib2_',srcStr,'_sx',num2str(Pv.symX,'%.0f'),'_',endStr,...
+                  '_opt',Pv.optRegion];
+    symTags = {'mevenx','X'; 'meveny','Y'; 'mevenz','Z'};
+    for k = 1:size(symTags,1)
+        if isfield(P,symTags{k,1})
+            P.fileBase = [P.fileBase,'_',symTags{k,2},num2str(P.(symTags{k,1}))];
+        end
+    end
 else
     P.fileBase = ['a',num2str(P.a*1e9,'%.0f'),'nm_',...
               'nh',num2str(P.nholes,'%.0f'),'_',...
@@ -266,6 +295,16 @@ if isfield(P,'useManualWvgMir') && P.useManualWvgMir && ...
 end
 hv = uint64(2166136261);                        % FNV-1a 32-bit offset basis
 for c = uint64(str)
+    hv = mod(bitxor(hv,c)*uint64(16777619),uint64(4294967296));
+end
+h = sprintf('%08x',hv);
+end
+
+% =========================================================================
+function h = holeRib2Hash(str)
+%HOLERIB2HASH  8-hex-digit FNV-1a hash of a char row (same arithmetic as manualGeomHash).
+hv = uint64(2166136261);
+for c = uint64(str(:)')
     hv = mod(bitxor(hv,c)*uint64(16777619),uint64(4294967296));
 end
 h = sprintf('%08x',hv);
