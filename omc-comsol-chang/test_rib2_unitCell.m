@@ -20,7 +20,7 @@ P.xsect    = 'rect';
 P.beamMat  = 'diamond';     % read by runBands before the builder runs
 P.celltype = 'rib2';
 P.a        = 575e-9;        % period along the beam (x)
-P.beamW    = 750e-9;        % full outer width, tooth tip to tooth tip (y)
+P.beamW    = 800e-9;        % full outer width, tooth tip to tooth tip (y)
 P.th       = 330e-9;        % slab thickness (z). Template value; the Python
                             % pipeline's default fixed_t is 250e-9.
 P.notchHx  = 212e-9/2;        % notch semi-axis along x (opening 2*notchHx = 300 nm)

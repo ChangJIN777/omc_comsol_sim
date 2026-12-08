@@ -45,7 +45,7 @@ P.rib2L.bidirectional = true;  % taper at both ends: 10 tapered + 5 mirror + 10 
 
 P.th    = 330e-9;   % REQUIRED, no default. One thickness for cavity and shield
                     % (notebook rib2_t = 330 nm). It must match the rib2 band-structure runs.
-P.rxtal = 45;   % 45 = beam along <110>; set 0 for beam along <100>
+P.rxtal = 0;   % 45 = beam along <110>; set 0 for beam along <100>
                     % REQUIRED, no default; only multiples of 45 keep the y mirror. Check
                     % the rib2 gap (test_rib2_unitCell.m) at the same rxtal.
 P.rxtalInFilename = 1;
@@ -80,7 +80,7 @@ P.rethrowErrors = 1;                        % do not swallow errors in RunNanobe
 %% mechanics
 P.mevenx = 0 + 1*P.symX;                    % full x: 0. symX: +-1
 P.meveny = 1;
-P.mevenz = 1;
+P.mevenz = 0;
 P.freq   = 8.65e9;                             % TODO: centre of the rib2 gap (test_rib2_unitCell)
 P.mneigs = 40;                              % no x parity filter + PML modes
 P.mMesh  = 3;
