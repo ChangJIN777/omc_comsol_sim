@@ -10,7 +10,7 @@ thisDir = fileparts(mfilename('fullpath'));
 if isempty(thisDir), thisDir = pwd; end
 addpath(fileparts(thisDir), '-end');    % root helpers; this folder's copies still win
 
-stage = 'geom';     % 'geom' = v0: tables + plot + COMSOL geometry, no solve
+stage = 'run';     % 'geom' = v0: tables + plot + COMSOL geometry, no solve
                     % 'run'  = v1/v2 through RunNanobeamFEM
 
 %% geometry
@@ -32,8 +32,8 @@ P.cav.WN  = 5;     % waveguide-coupler holes at the far left (sizes ramp from wg
 % ---- cavity-to-shield spacing (optional; absent = P.cav.a, as the notebook) ----
 % Solid beam from the CENTRE of the outermost hole to the cavity block end, where
 % the rib2 cells (or the width transition) start. Gap from the hole edge = cavBuf - hx/2.
-% P.lay.cavBufL = 2e-6;   % left side [m]  (outermost hole = first waveguide-coupler hole)
-% P.lay.cavBufR = 2e-6;   % right side [m] (outermost hole = last mirror hole)
+P.lay.cavBufL = 5e-6;   % left side [m]  (outermost hole = first waveguide-coupler hole)
+P.lay.cavBufR = 5e-6;   % right side [m] (outermost hole = last mirror hole)
 P.cav.wgHoleMin = 100e-9; 
 P.cav.wgLatPrefac = 0.983; 
 % ---- no OMC cavity: shield-only device [stripL] [rib2L] [centre] [rib2R] [stripR] ----
@@ -81,12 +81,12 @@ P.nbeam  = 2.386;
 
 %% what to solve
 P.solveMech = 1;
-P.solveOpt  = 0;                            % v1: mechanics only. v2: 1
+P.solveOpt  = 1;                            % v1: mechanics only. v2: 1
 P.calcG = 1*(P.solveMech && P.solveOpt);
 P.calcS = 0;
 P.solveMechPML = 1;                         % in-line PML on each physical end -> Q
 P.extractLocMechModes = 1;
-P.plotgeom = 1;  P.storeMPH = 1;
+P.plotgeom = 1;  P.storeMPH = 0;
 P.plotMech = 1*P.solveMech;  P.plotOpt = 1*P.solveOpt;  P.plotStrCpl = 0;
 P.plotMechQ = 1*P.solveMech;                % 1: plot mechanical Q vs frequency, all solved modes (PlotMechQvsFreq)
 P.rethrowErrors = 1;                        % do not swallow errors in RunNanobeamFEM
