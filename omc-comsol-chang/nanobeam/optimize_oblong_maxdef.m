@@ -94,8 +94,8 @@ close all;
 % ratio hy/hx.  If the two are written out separately they silently drift
 % apart, and x0 then no longer corresponds to oblong_0 at all.  P.hx / P.hy
 % are assigned from these.
-hx_0 = 212e-9;      % nominal mirror hole height
-hy_0 = 495e-9;      % nominal mirror hole width
+hx_0 = 204e-9;      % nominal mirror hole height
+hy_0 = 482e-9;      % nominal mirror hole width
 
 % --- starting point (same as sweep centre) ---
 % hy ~ (1-maxdef)^(1+oblong), hx ~ (1-maxdef)^(1-oblong).
@@ -187,7 +187,7 @@ OPT.useStore     = 1;
 % Set back to '' once SQLite is reachable everywhere this runs (a python.org
 % interpreter via pyenv, or a sqlite3 executable on the PATH).
 OPT.storeBackend = 'jsonl';
-OPT.runId    = 'oblongMaxdef_semFit_dose460a0MN3w1_trial2';
+OPT.runId    = 'oblongMaxdef_semFit_dose430a0MN3w1_trial1';
 OPT.dbPath   = fullfile('.', 'test', '1D_OMC_hole', 'optim_runs.sqlite3');
 OPT.resume   = 1;
 
@@ -245,7 +245,7 @@ P.anisoMat  = 1;
 P.rxtal     = 0;
 P.rxtalInFilename = 1;
 
-P.a   = 515e-9;     % nominal lattice constant (m)
+P.a   = 510e-9;     % nominal lattice constant (m)
 P.w   = 750e-9;     % beam width (m)
 P.theta = 45;       % etch angle (degrees; no effect for isoFit/rect)
 P.th  = 330e-9;     % beam thickness (m)
