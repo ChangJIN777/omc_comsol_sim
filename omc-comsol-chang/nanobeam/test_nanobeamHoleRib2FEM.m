@@ -114,9 +114,9 @@ P.shieldHmax = 60e-9;                       % rib2 blocks (core 255 nm, notch ra
 %% optics
 P.oevenx = 0 + (-1)*P.symX;                 % full x: 0. symX: -1 (hole at centre)
 P.oeveny = -1;                              % TE-like
-P.oevenz = 1;
+P.oevenz = 0;
 P.oneigs = 4;                               % full x: both x parities come back
-P.oMesh  = 3;
+P.oMesh  = 5;
 P.oAdjMesh = 1;
 P.airrad = 2*P.lambda + 0.87e-6/2;          % encloses the 750 nm beam with margin
 P.optRegion = 'full';                       % 'cavity' = air + emw over the cavity block only
