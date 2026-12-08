@@ -10,7 +10,7 @@ thisDir = fileparts(mfilename('fullpath'));
 if isempty(thisDir), thisDir = pwd; end
 addpath(fileparts(thisDir), '-end');    % root helpers; this folder's copies still win
 
-stage = 'run';     % 'geom' = v0: tables + plot + COMSOL geometry, no solve
+stage = 'geom';     % 'geom' = v0: tables + plot + COMSOL geometry, no solve
                     % 'run'  = v1/v2 through RunNanobeamFEM
 
 %% geometry
@@ -19,17 +19,25 @@ P.xsect    = 'rect';
 P.beamMat  = 'diamond';
 P.anisoMat = 1;
 % ---- cavity (P.cav) ----
-P.cav.TN  = 6;     % defect (taper) holes on EACH side of the centre hole
+P.cav.a   = 510e-9; 
+P.cav.hx  = 204e-9; 
+P.cav.hy  = 482e-9;
+P.cav.w   = 750e-9;
+P.cav.maxdef =  0.1414;
+P.cav.oblong =  1.55;
+P.cav.TN  = 5;     % defect (taper) holes on EACH side of the centre hole
 P.cav.MNL = 5;     % mirror holes, left of the defect
 P.cav.MNR = 18;    % mirror holes, right of the defect
 P.cav.WN  = 5;     % waveguide-coupler holes at the far left (sizes ramp from wgHoleMin to full size)
+P.cav.wgHoleMin = 100e-9; 
+P.cav.wgLatPrefac = 0.983; 
 % ---- no OMC cavity: shield-only device [stripL] [rib2L] [centre] [rib2R] [stripR] ----
 % Uncomment to remove the cavity. Keep the line AFTER every P.cav.* line above
 % (a later P.cav.TN = ... would silently turn P.cav back into a cavity). Needs
 % P.solveOpt = 0 below (no optics / g_OM without a cavity). P.rib2L = [] or
 % P.rib2R = [] may be combined with it (one shield + strips).
-P.cav = [];              % no OMC cavity: shields only
-P.lay.centerLen = 10e-6;     % (in µm) plain beam between the two shields [m]; 0 = they butt. x = 0 is its midpoint
+% P.cav = [];              % no OMC cavity: shields only
+P.lay.centerLen = 40e-6;     % (in µm) plain beam between the two shields [m]; 0 = they butt. x = 0 is its midpoint
 P.lay.centerW   = [];    % its width [m]; [] = rib2 beamW (left section first)
 
 % ---- right shield (P.rib2R), between the cavity and the right strip ----

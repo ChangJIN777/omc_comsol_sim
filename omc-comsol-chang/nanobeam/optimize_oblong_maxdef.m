@@ -127,7 +127,7 @@ OPT.targetFreq = 7e9;  % Hz
 % so lambdaTol is the 1/e half-width, NOT an exponential decay length.
 % A lambdaTol miss costs a factor 1/e; a 2*lambdaTol miss costs 1/e^4.
 OPT.targetLambda = 1550;   % nm  — target optical resonance wavelength
-OPT.lambdaTol    = 100;    % nm  — Gaussian 1/e half-width for wavelength mismatch
+OPT.lambdaTol    = 30;    % nm  — Gaussian 1/e half-width for wavelength mismatch
 
 % --- mechanical-Q acceptance gate ---
 % Q_mech enters the fitness as a hard pass/fail rather than as a smooth
