@@ -94,6 +94,12 @@ P.rethrowErrors = 1;                        % do not swallow errors in RunNanobe
 %% mechanics
 P.mevenx = 0 + 1*P.symX;                    % full x: 0. symX: +-1
 P.meveny = 1;
+P.mevenyList = [1 -1];                      % y parities solved in ONE run of this script: one RunNanobeamFEM
+                                            % pass per value, then ONE Q-vs-frequency plot with the modes of
+                                            % all passes. [] = a single pass with P.meveny above, as before.
+P.mevenyOddOptics = 0;                      % optics + g_OM in the meveny = -1 pass of P.mevenyList.
+                                            % 0 = skip them (that pass is mechanics only): g_OM of a y-odd
+                                            % mechanical mode is zero by symmetry, CalcGOM returns exactly 0.
 P.mevenz = 0;
 P.freq   = 8.65e9;                             % TODO: centre of the rib2 gap (test_rib2_unitCell)
 P.mneigs = 40;                              % no x parity filter + PML modes
@@ -143,14 +149,61 @@ switch stage
         disp(P.domSel);  disp(P.bndSel);
         mphlaunch(model);
     case 'run'
-        [ds,model] = RunNanobeamFEM(P,datLoc);
+        % One RunNanobeamFEM pass per y parity in P.mevenyList (each pass builds,
+        % solves and saves under its own fileBase: ..._Y1_Z0 / ..._Y-1_Z0).
+        % P.mevenyList = [] or absent: one pass with P.meveny, exactly as before.
+        Pbase  = P;                         % the front panel as set above
+        multiY = isfield(Pbase,'mevenyList') && ~isempty(Pbase.mevenyList);
+        yList  = Pbase.meveny;
+        if multiY, yList = unique(Pbase.mevenyList(:)','stable'); end
+        dsAll   = cell(1,numel(yList));     % ds of every pass
+        yLabels = cell(1,numel(yList));
+        yZeroG0 = false(1,numel(yList));    % passes whose skipped g_OM counts as 0
+        parName = {'odd','even'};
+        for iy = 1:numel(yList)
+            P = Pbase;                      % fresh copy: nothing carries over from the previous pass
+            P.meveny = yList(iy);
+            yLabels{iy} = sprintf('y-%s (meveny = %+d)', parName{(P.meveny > 0) + 1}, P.meveny);
+            if multiY && P.meveny == -1 && ~(isfield(P,'mevenyOddOptics') && P.mevenyOddOptics)
+                % y-odd mechanical modes: g_OM = 0 by symmetry -> mechanics only
+                yZeroG0(iy) = logical(P.calcG);     % g0 = 0 only when g_OM is part of the star rule
+                if yZeroG0(iy), yLabels{iy} = [yLabels{iy}, ', g_OM = 0 by symmetry']; end
+                P.solveOpt = 0;  P.calcG = 0;  P.plotOpt = 0;
+            end
+            if multiY && isfield(P,'fileBase')      % a hand-set name: one per pass
+                P.fileBase = sprintf('%s_Y%d', P.fileBase, P.meveny);
+            end
+            [dsAll{iy},model] = RunNanobeamFEM(P,datLoc);
+        end
+        P  = Pbase;
+        ds = dsAll{end};                    % ds, model: the LAST pass (each pass clears the COMSOL models)
         if isfield(P,'plotMechQ') && P.plotMechQ
             % Q vs frequency for ALL solved mechanical modes. Star: Q >= P.mQmin
             % and |g0| >= P.g0min (Q alone when g_OM was not computed).
-            [figQ,passQ] = PlotMechQvsFreq(ds,'mQmin',P.mQmin,'g0min',P.g0min, ...
-                                           'datLoc',datLoc,'savePlots',1);
+            if ~multiY
+                [figQ,passQ] = PlotMechQvsFreq(ds,'mQmin',P.mQmin,'g0min',P.g0min, ...
+                                               'datLoc',datLoc,'savePlots',1);
+            else
+                % all parities in ONE plot, one marker shape per parity, same star
+                % rule; saved as <datLoc>..._Yboth_Z0_mechQvsFreq.png
+                [figQ,passQ,infoQ] = PlotMechQvsFreq(dsAll,'groupLabels',yLabels, ...
+                    'zeroG0',yZeroG0,'mQmin',P.mQmin,'g0min',P.g0min, ...
+                    'datLoc',datLoc,'savePlots',1);
+                disp('Starred modes (group = position in P.mevenyList, mode = solution number in that pass):')
+                disp(infoQ.modes(infoQ.modes.pass,:))
+            end
         end
         % Re-plot from a saved result, no re-solve (the .mat holds ds):
         %   S = load(fullfile(datLoc,'<fileBase>.mat'));
         %   PlotMechQvsFreq(S.ds,'mQmin',1e7,'g0min',80e3);
+        % Both parities from their saved results, no COMSOL (set datLoc first;
+        % with several devices in the folder, narrow the two patterns):
+        %   fE = dir(fullfile(datLoc,'*holeRib2*_Y1_Z*.mat'));     % meveny = +1 (name ends in _gO_...kHz)
+        %   fO = dir(fullfile(datLoc,'*holeRib2*_Y-1_Z*.mat'));    % meveny = -1
+        %   fE = fE(~startsWith({fE.name},'error_'));  fO = fO(~startsWith({fO.name},'error_'));
+        %   E = load(fullfile(datLoc,fE(end).name));  O = load(fullfile(datLoc,fO(end).name));
+        %   [~,~,infoQ] = PlotMechQvsFreq({E.ds,O.ds},'mQmin',1e7,'g0min',80e3, ...
+        %       'groupLabels',{'y-even (meveny = +1)','y-odd (meveny = -1), g_OM = 0 by symmetry'}, ...
+        %       'zeroG0',[false ~isfield(O.ds,'cpl')],'datLoc',datLoc,'savePlots',1);
+        %   disp(infoQ.modes(infoQ.modes.pass,:))
 end

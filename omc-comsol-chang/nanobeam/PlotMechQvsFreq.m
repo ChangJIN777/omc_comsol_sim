@@ -23,6 +23,19 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
 %       g0 = [] or all-NaN means "g_OM not available". NaN in g0 marks a
 %       mode whose g_OM was not computed.
 %
+%   [fig,pass,info] = PlotMechQvsFreq({ds1, ds2, ...}, Name,Value, ...)
+%       GROUPED: the modes of several runs in ONE plot, e.g. the two y
+%       parities of the same device (P.meveny = +1 and -1). Each group has
+%       its own marker shape and colour and its own legend entries; the
+%       star rule below is applied to all the modes together. A [] entry
+%       (failed run) is an empty group. pass is then a column with the
+%       groups one after the other; info.group, info.modeIdx and the table
+%       info.modes say which run and which solution number each row is.
+%       Stars are labelled <group>:<solution number>.
+%       A group WITHOUT g_OM next to a group with g_OM: its g0 is NaN, so
+%       its modes cannot pass. List it in 'zeroG0' to state instead that
+%       its g0 is zero (same result for the star, and info.g0 says 0).
+%
 %   Star (pass) rule
 %       g_OM available:      Q >= mQmin  AND  |g0| >= g0min
 %       g_OM not available:  Q >= mQmin  (the title and legend say so)
@@ -38,19 +51,38 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
 %                 other modes are drawn as hollow grey markers. [] (default
 %                 for arrays) = no filter information, one style for all.
 %                 Default for ds: ds.mfem.locInd when P.extractLocMechModes.
+%                 Grouped: a cell, one entry per group (default: from each ds).
+%     'groupLabels' grouped only: one legend text per group, e.g.
+%                 {'y-even (meveny = +1)','y-odd (meveny = -1)'}.
+%                 Default 'group 1', 'group 2', ...
+%     'zeroG0'    grouped only: logical, one per group (or one for all).
+%                 true = a g0 that was NOT computed in that group is 0, not
+%                 NaN. For a group whose g_OM vanishes by symmetry and was
+%                 therefore skipped (y-odd mechanical modes: the run with
+%                 P.meveny = -1). Default false.
 %     'oSol'      row of ds.cpl.gOM (optical solution number) to use.
 %                 Default ds.cpl.oSol, else the row with the largest |g0|.
 %     'savePlots' 1 to save <datLoc><fileBase>_mechQvsFreq.png (default 0).
 %     'saveFig'   1 to also save the .fig (default 0).
 %     'datLoc'    output folder. Required when saving.
 %     'fileBase'  file name base. Default ds.P.fileBase, else 'nanobeam'.
+%                 Grouped: the common ds.P.fileBase with the y-parity token
+%                 replaced (..._X0_Y1_Z0 and ..._X0_Y-1_Z0 give
+%                 ..._X0_Yboth_Z0) when the groups differ only in that
+%                 token; otherwise the first fileBase + '_grouped'.
 %     'Visible'   'on' (default) or 'off'.
 %
 %   Outputs
 %     fig   figure handle
 %     pass  logical, same size as the frequency vector: the starred modes
 %     info  struct: freqGHz, Q, g0, valid, isLoc, hasG, mQmin, g0min,
-%           nExcluded, pngFile, figFile, ax, hKept, hFiltered, hStar, hThr
+%           nExcluded, pngFile, figFile, ax, hKept, hFiltered, hStar, hThr,
+%           group (group number of each mode), modeIdx (its solution number
+%           in that run), groupLabels, hGroupKept, hGroupFiltered (one
+%           handle per group, a placeholder where nothing was drawn), and
+%           modes: a table with one row per mode (group, label, mode,
+%           freqGHz, Q, g0_kHz, isLoc, valid, pass).
+%           info.modes(info.modes.pass,:) lists the starred modes.
 %
 %   Example (no COMSOL)
 %     f = linspace(8,9,12)*1e9;  Q = logspace(3,9,12);
@@ -59,6 +91,13 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
 %   Example (saved result, no re-solve)
 %     S = load(fullfile(datLoc,'<fileBase>.mat'));    % holds ds
 %     PlotMechQvsFreq(S.ds, 'mQmin', 1e7, 'g0min', 80e3);
+%
+%   Example (both y parities, saved results)
+%     E = load(fullfile(datLoc,'<fileBase ..._Y1_Z0 ...>.mat'));
+%     O = load(fullfile(datLoc,'<fileBase ..._Y-1_Z0>.mat'));
+%     [~,~,info] = PlotMechQvsFreq({E.ds, O.ds}, 'zeroG0', [false true], ...
+%         'groupLabels', {'y-even (meveny = +1)','y-odd (meveny = -1)'});
+%     disp(info.modes(info.modes.pass,:))
 %
 %   Base MATLAB only (R2019b or later). See also RunNanobeamFEM,
 %   SolveNanobeamFEM, CalcGOM, PlotDispStr.
@@ -73,7 +112,9 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
     isText      = @(x) ischar(x) || (isstring(x) && isscalar(x));
     ip.addParameter('mQmin',     def.mQmin,    isScalarNum);
     ip.addParameter('g0min',     def.g0min,    isScalarNum);
-    ip.addParameter('locInd',    def.locInd,   @(x) isnumeric(x) || islogical(x));
+    ip.addParameter('locInd',    def.locInd,   @(x) isnumeric(x) || islogical(x) || iscell(x));
+    ip.addParameter('groupLabels', {},         @(x) iscell(x) || isstring(x) || ischar(x));
+    ip.addParameter('zeroG0',    false,        @(x) islogical(x) || isnumeric(x));
     ip.addParameter('oSol',      [],           @(x) isempty(x) || isScalarNum(x));
     ip.addParameter('savePlots', false,        isFlag);
     ip.addParameter('saveFig',   false,        isFlag);
@@ -83,7 +124,10 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
     ip.parse(nv{:});
     opt = ip.Results;
 
-    if isstruct(freqs)                      % results struct: pull the arrays
+    grouped = iscell(freqs);                % {ds1, ds2, ...}
+    if grouped
+        [freqs, Q, g0, grp, modeIdx, isLoc, labels] = arraysFromGroups(freqs, opt);
+    elseif isstruct(freqs)                  % results struct: pull the arrays
         [freqs, Q, g0] = arraysFromDs(freqs, opt.oSol);
     end
 
@@ -104,28 +148,28 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
     g0    = abs(real(double(g0(:))));
 
     %% masks
-    isLoc   = true(n,1);                    % kept by the localisation filter
-    hasFilt = false;
-    if ~isempty(opt.locInd)
-        if islogical(opt.locInd)
-            if numel(opt.locInd) ~= n
-                error('PlotMechQvsFreq:sizeMismatch', ...
-                      'A logical locInd needs one element per mode.');
-            end
-            isLoc = opt.locInd(:);
-        else
-            li = opt.locInd(opt.locInd >= 1 & opt.locInd <= n);
-            isLoc = false(n,1);
-            isLoc(li) = true;
+    if ~grouped                             % one group: all the modes
+        if iscell(opt.locInd)
+            error('PlotMechQvsFreq:badGroups', ...
+                  'A cell locInd needs a cell of results structs as first input.');
         end
-        hasFilt = ~all(isLoc);
+        isLoc   = locMask(opt.locInd, n);   % kept by the localisation filter
+        grp     = ones(n,1);
+        modeIdx = (1:n)';
+        labels  = {''};
     end
+    hasFilt = ~all(isLoc);
+    nG      = numel(labels);
 
     [pass, valid, hasG] = mechQPassMask(freqs, Q, g0, opt.mQmin, opt.g0min);
     nExcluded = n - nnz(valid);
 
     %% figure
-    cKept = [0.145 0.490 0.878];            % blue
+    cKept = [0.145 0.490 0.878; ...         % blue (group 1; the only one when not grouped)
+             0.000 0.620 0.451; ...         % bluish green
+             0.800 0.475 0.655; ...         % reddish purple
+             0.337 0.337 0.337];            % dark grey
+    mkrs  = {'o','s','d','^'};              % marker shape per group
     cStar = [0.957 0.447 0.188];            % orange
     cFilt = [0.60 0.60 0.60];               % grey
     cInk  = [0.10 0.10 0.10];
@@ -146,29 +190,40 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
     hold(ax, 'on');
     fGHz = freqs/1e9;
 
-    hFiltered = gobjects(0);  hKept = gobjects(0);  hStar = gobjects(0);
+    hStar = gobjects(0);
+    hGroupFiltered = gobjects(1,nG);  hGroupKept = gobjects(1,nG);
     legH = gobjects(0);       legS = {};
 
-    m = valid & ~isLoc;
-    if any(m)
-        hFiltered = plot(ax, fGHz(m), Q(m), 'o', 'MarkerSize', 6, ...
-            'MarkerEdgeColor', cFilt, 'MarkerFaceColor', 'none', 'LineWidth', 1);
-        addTips(hFiltered, find(m), g0(m));
-        legH(end+1) = hFiltered;
-        legS{end+1} = sprintf('not localised, filtered out (%d)', nnz(m));
-    end
-    m = valid & isLoc;
-    if any(m)
-        hKept = plot(ax, fGHz(m), Q(m), 'o', 'MarkerSize', 7, ...
-            'MarkerEdgeColor', 'w', 'MarkerFaceColor', cKept, 'LineWidth', 0.75);
-        addTips(hKept, find(m), g0(m));
-        legH(end+1) = hKept;
-        if hasFilt
-            legS{end+1} = sprintf('localised mode (%d)', nnz(m));
-        else
-            legS{end+1} = sprintf('mechanical mode (%d)', nnz(m));
+    for k = 1:nG
+        mkr = mkrs{mod(k-1, numel(mkrs)) + 1};
+        cK  = cKept(mod(k-1, size(cKept,1)) + 1, :);
+        pre = '';
+        if grouped, pre = sprintf('[%d] %s: ', k, labels{k}); end
+        m = valid & ~isLoc & grp == k;
+        if any(m)
+            h = plot(ax, fGHz(m), Q(m), mkr, 'MarkerSize', 6, ...
+                'MarkerEdgeColor', cFilt, 'MarkerFaceColor', 'none', 'LineWidth', 1);
+            addTips(h, modeIdx(m), g0(m));
+            hGroupFiltered(k) = h;
+            legH(end+1) = h; %#ok<AGROW>
+            legS{end+1} = sprintf('%snot localised, filtered out (%d)', pre, nnz(m)); %#ok<AGROW>
+        end
+        m = valid & isLoc & grp == k;
+        if any(m)
+            h = plot(ax, fGHz(m), Q(m), mkr, 'MarkerSize', 7, ...
+                'MarkerEdgeColor', 'w', 'MarkerFaceColor', cK, 'LineWidth', 0.75);
+            addTips(h, modeIdx(m), g0(m));
+            hGroupKept(k) = h;
+            legH(end+1) = h; %#ok<AGROW>
+            if hasFilt
+                legS{end+1} = sprintf('%slocalised mode (%d)', pre, nnz(m)); %#ok<AGROW>
+            else
+                legS{end+1} = sprintf('%smechanical mode (%d)', pre, nnz(m)); %#ok<AGROW>
+            end
         end
     end
+    hFiltered = hGroupFiltered(isgraphics(hGroupFiltered));
+    hKept     = hGroupKept(isgraphics(hGroupKept));
 
     if hasG
         ruleStr = sprintf('Q >= %.3g and |g0| >= %.3g kHz', opt.mQmin, opt.g0min/1e3);
@@ -178,13 +233,15 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
     if any(pass)
         hStar = plot(ax, fGHz(pass), Q(pass), 'p', 'MarkerSize', 17, ...
             'MarkerEdgeColor', cInk, 'MarkerFaceColor', cStar, 'LineWidth', 0.75);
-        addTips(hStar, find(pass), g0(pass));
+        addTips(hStar, modeIdx(pass), g0(pass));
         legH(end+1) = hStar;
         legS{end+1} = sprintf('pass: %s (%d)', ruleStr, nnz(pass));
         if nnz(pass) <= 12                  % label the stars with the mode number
             idx = find(pass);
             for k = 1:numel(idx)
-                text(ax, fGHz(idx(k)), Q(idx(k)), sprintf('   %d', idx(k)), ...
+                lbl = sprintf('   %d', modeIdx(idx(k)));
+                if grouped, lbl = sprintf('   %d:%d', grp(idx(k)), modeIdx(idx(k))); end
+                text(ax, fGHz(idx(k)), Q(idx(k)), lbl, ...
                      'Color', cInk, 'FontSize', 9, 'Interpreter', 'none', ...
                      'VerticalAlignment', 'bottom', 'Clipping', 'on');
             end
@@ -221,6 +278,10 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
 
     line1 = sprintf('Mechanical Q vs frequency: %d modes, %d pass (%s)', ...
                     n, nnz(pass), ruleStr);
+    if grouped
+        line1 = sprintf('Mechanical Q vs frequency: %d modes in %d groups, %d pass (%s)', ...
+                        n, nG, nnz(pass), ruleStr);
+    end
     if nExcluded > 0
         line2 = sprintf('%d mode(s) not shown: Q is NaN, Inf or <= 0', nExcluded);
         title(ax, {line1, line2}, 'Interpreter', 'none', 'FontWeight', 'normal', 'Color', cInk);
@@ -259,13 +320,92 @@ function [fig, pass, info] = PlotMechQvsFreq(varargin)
     end
 
     %% outputs
+    modes = table(grp, reshape(labels(grp), [], 1), modeIdx, fGHz, Q, g0/1e3, ...
+                  isLoc, valid, pass, 'VariableNames', {'group','label','mode', ...
+                  'freqGHz','Q','g0_kHz','isLoc','valid','pass'});
     pass = reshape(pass, outSize);
     info = struct('freqGHz', fGHz, 'Q', Q, 'g0', g0, 'valid', valid, ...
                   'isLoc', isLoc, 'hasG', hasG, 'mQmin', opt.mQmin, ...
                   'g0min', opt.g0min, 'nExcluded', nExcluded, ...
                   'pngFile', pngFile, 'figFile', figFile, 'ax', ax, ...
                   'hKept', hKept, 'hFiltered', hFiltered, 'hStar', hStar, ...
-                  'hThr', hThr);
+                  'hThr', hThr, 'group', grp, 'modeIdx', modeIdx, ...
+                  'hGroupKept', hGroupKept, 'hGroupFiltered', hGroupFiltered);
+    info.groupLabels = labels;              % cells after struct(): no struct array
+    info.modes       = modes;
+end
+
+% -------------------------------------------------------------------------
+function isLoc = locMask(locInd, n)
+% Logical n-by-1: the modes kept by the localisation filter. [] = all.
+    isLoc = true(n,1);
+    if isempty(locInd), return, end
+    if islogical(locInd)
+        if numel(locInd) ~= n
+            error('PlotMechQvsFreq:sizeMismatch', ...
+                  'A logical locInd needs one element per mode.');
+        end
+        isLoc = locInd(:);
+    else
+        li = locInd(locInd >= 1 & locInd <= n);
+        isLoc = false(n,1);
+        isLoc(li) = true;
+    end
+end
+
+% -------------------------------------------------------------------------
+function [freqs, Q, g0, grp, modeIdx, isLoc, labels] = arraysFromGroups(dsList, opt)
+% Concatenate the per-mode arrays of several results structs (columns).
+    nG = numel(dsList);
+    labels = reshape(cellstr(opt.groupLabels), 1, []);
+    if isempty(labels)
+        labels = arrayfun(@(k) sprintf('group %d', k), 1:nG, 'UniformOutput', false);
+    elseif numel(labels) ~= nG
+        error('PlotMechQvsFreq:badGroups', ...
+              '%d groupLabels for %d groups.', numel(labels), nG);
+    end
+    locList = opt.locInd;
+    if ~iscell(locList) || numel(locList) ~= nG
+        error('PlotMechQvsFreq:badGroups', ...
+              'Grouped input: locInd must be a cell with one entry per group.');
+    end
+    zeroG = logical(opt.zeroG0(:)');
+    if isscalar(zeroG)
+        zeroG = repmat(zeroG, 1, nG);
+    elseif numel(zeroG) ~= nG
+        error('PlotMechQvsFreq:badGroups', ...
+              'zeroG0 has %d elements for %d groups.', numel(zeroG), nG);
+    end
+    freqs = zeros(0,1);  Q = zeros(0,1);  g0 = zeros(0,1);
+    grp   = zeros(0,1);  modeIdx = zeros(0,1);  isLoc = false(0,1);
+    for k = 1:nG
+        dsk = dsList{k};
+        if isempty(dsk), dsk = struct(); end        % failed run: no modes
+        [fk, Qk, gk] = arraysFromDs(dsk, opt.oSol);
+        nk = numel(fk);
+        if zeroG(k), gk(isnan(gk)) = 0; end         % not computed = zero by symmetry
+        freqs   = [freqs; fk(:)];                   %#ok<AGROW>
+        Q       = [Q; Qk(:)];                       %#ok<AGROW>
+        g0      = [g0; gk(:)];                      %#ok<AGROW>
+        grp     = [grp; k*ones(nk,1)];              %#ok<AGROW>
+        modeIdx = [modeIdx; (1:nk)'];               %#ok<AGROW>
+        isLoc   = [isLoc; locMask(locList{k}, nk)]; %#ok<AGROW>
+    end
+end
+
+% -------------------------------------------------------------------------
+function fb = groupFileBase(fbs)
+% File name base of a grouped plot, from the ds.P.fileBase of the groups.
+    fbs = fbs(~cellfun(@isempty, fbs));
+    if isempty(fbs), fb = 'nanobeam_grouped'; return, end
+    noY = regexprep(fbs, '(X-?\d+_?)Y-?\d+(_?Z-?\d+)', '$1Yboth$2', 'once');
+    if isscalar(fbs)
+        fb = fbs{1};                        % one run only: its own name
+    elseif numel(unique(fbs)) > 1 && isscalar(unique(noY))
+        fb = noY{1};                        % the groups differ in the y parity only
+    else
+        fb = [fbs{1}, '_grouped'];
+    end
 end
 
 % -------------------------------------------------------------------------
@@ -289,6 +429,32 @@ function [first, Q, g0, def, nv] = splitInputs(args)
               'Give a results struct ds, or freqs and Q.');
     end
     first = args{1};
+    if iscell(first)                        % {ds1, ds2, ...}: grouped
+        nv = args(2:end);
+        nG = numel(first);
+        def.locInd = cell(1,nG);
+        fbs = cell(1,nG);
+        gotP = false;
+        for k = 1:nG
+            dk = first{k};
+            if isempty(dk), continue, end   % failed run
+            if ~isstruct(dk) || ~isscalar(dk)
+                error('PlotMechQvsFreq:badGroups', ...
+                      'Grouped input: every cell must hold a results struct ds (or []).');
+            end
+            [~, ~, ~, defK] = splitInputs({dk});
+            def.locInd{k} = defK.locInd;
+            if isfield(dk,'P') && isstruct(dk.P)
+                if isfield(dk.P,'fileBase'), fbs{k} = char(dk.P.fileBase); end
+                if ~gotP                    % thresholds: first group that has them
+                    gotP = true;
+                    def.mQmin = defK.mQmin;  def.g0min = defK.g0min;
+                end
+            end
+        end
+        def.fileBase = groupFileBase(fbs);
+        return
+    end
     if isstruct(first)
         nv = args(2:end);
         if isfield(first,'P') && isstruct(first.P)

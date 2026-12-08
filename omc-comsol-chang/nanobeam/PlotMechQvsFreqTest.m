@@ -43,6 +43,21 @@ classdef PlotMechQvsFreqTest < matlab.unittest.TestCase
             ds.cpl.gOM  = gOM;
             ds.cpl.oSol = 2;
         end
+
+        function [dsE, dsO] = syntheticParityPair()
+            % the same device solved with P.meveny = +1 (optics and g_OM) and
+            % with P.meveny = -1 (mechanics only: no ds.cpl)
+            base = 'th330nm_holeRib2_gen_0a1b2c3d_sx0_pml2000nm_optfull_X0_Y';
+            dsE = PlotMechQvsFreqTest.syntheticDs();
+            dsE.P.fileBase = [base, '1_Z0'];
+            dsE.P.meveny = 1;
+            dsO.P = dsE.P;
+            dsO.P.fileBase = [base, '-1_Z0'];
+            dsO.P.meveny = -1;
+            dsO.mfem.freqs  = [8.2 8.4 8.65 8.8]*1e9;
+            dsO.mfem.QAll   = [3e7 2e3 5e8 NaN];
+            dsO.mfem.locInd = [1 3];
+        end
     end
 
     methods (Test, TestTags = {'PureMATLAB'})
@@ -236,6 +251,144 @@ classdef PlotMechQvsFreqTest < matlab.unittest.TestCase
             testCase.verifyError(@() PlotMechQvsFreq([1 2]*1e9, [1e3 1e8], [], ...
                 'savePlots', 1, 'Visible', 'off'), 'PlotMechQvsFreq:noDatLoc');
             close all hidden
+        end
+
+        function groupedStarRuleAcrossGroups(testCase)
+            [dsE, dsO] = testCase.syntheticParityPair();
+            % odd group has no g_OM: NaN next to a group that has it -> no star,
+            % although two odd modes have Q >= mQmin
+            [~, pass, info] = testCase.makePlot({dsE, dsO});
+            expPass = [false true false false false false, false false false false]';
+            testCase.verifyEqual(pass, expPass);
+            testCase.verifySize(pass, [10 1]);
+            testCase.verifyTrue(info.hasG);
+            testCase.verifyEqual(info.group', [1 1 1 1 1 1 2 2 2 2]);
+            testCase.verifyEqual(info.modeIdx', [1:6, 1:4]);
+            testCase.verifyTrue(all(isnan(info.g0(7:10))));
+            testCase.verifyEqual(info.nExcluded, 1);          % odd mode 4: Q is NaN
+            testCase.verifyEqual(info.mQmin, 1e6);            % from the first ds.P
+            % zeroG0: the skipped g_OM of the odd group is 0 -> same stars
+            [~, passZ, infoZ] = testCase.makePlot({dsE, dsO}, 'zeroG0', [false true]);
+            testCase.verifyEqual(passZ, expPass);
+            testCase.verifyEqual(infoZ.g0(7:10)', [0 0 0 0]);
+            testCase.verifyEqual(infoZ.g0(1:6)', [NaN 120e3 NaN 30e3 200e3 NaN]);
+            % the mode table finds the starred mode's run and solution number
+            T = infoZ.modes;
+            testCase.verifyEqual(height(T), 10);
+            testCase.verifyEqual(T.group(T.pass), 1);
+            testCase.verifyEqual(T.mode(T.pass), 2);
+            testCase.verifyEqual(T.pass, expPass);
+            testCase.verifyEqual(T.g0_kHz(2), 120);
+            % explicit thresholds apply to every group
+            [~, passQ] = testCase.makePlot({dsE, dsO}, 'zeroG0', [false true], ...
+                                           'mQmin', 1e3, 'g0min', 0);
+            testCase.verifyEqual(passQ', logical([0 1 0 1 1 0, 1 1 1 0]));
+        end
+
+        function groupedWithoutAnyGOMStarsOnQ(testCase)
+            [dsE, dsO] = testCase.syntheticParityPair();
+            dsE = rmfield(dsE, 'cpl');
+            [~, pass, info] = testCase.makePlot({dsE, dsO});
+            testCase.verifyFalse(info.hasG);
+            testCase.verifyEqual(pass', logical([0 1 1 1 0 0, 1 0 1 0]));
+            ttl = strjoin(cellstr(info.ax.Title.String), ' ');
+            testCase.verifySubstring(ttl, 'g_OM not available');
+            testCase.verifySubstring(ttl, '10 modes in 2 groups');
+        end
+
+        function groupedMarkersLegendAndStarLabels(testCase)
+            [dsE, dsO] = testCase.syntheticParityPair();
+            labels = {'y-even (meveny = +1)', 'y-odd (meveny = -1)'};
+            [fig, ~, info] = testCase.makePlot({dsE, dsO}, 'groupLabels', labels, ...
+                                               'zeroG0', [false true]);
+            testCase.verifyEqual(info.groupLabels, labels);
+            testCase.verifySize(info.hGroupKept, [1 2]);
+            testCase.verifyEqual(info.hGroupKept(1).Marker, 'o');
+            testCase.verifyEqual(info.hGroupKept(2).Marker, 'square');
+            testCase.verifyNotEqual(info.hGroupKept(1).MarkerFaceColor, ...
+                                    info.hGroupKept(2).MarkerFaceColor);
+            % localisation filter per group, from each ds.mfem.locInd
+            testCase.verifyEqual(info.isLoc', logical([0 1 0 1 1 0, 1 0 1 0]));
+            testCase.verifyEqual(info.hGroupKept(1).XData, [8.3 8.6 8.7], 'AbsTol', 1e-12);
+            testCase.verifyEqual(info.hGroupKept(2).XData, [8.2 8.65], 'AbsTol', 1e-12);
+            testCase.verifyEqual(info.hGroupFiltered(2).XData, 8.4, 'AbsTol', 1e-12);
+            testCase.verifyEqual(info.hGroupFiltered(2).Marker, 'square');
+            testCase.verifyEqual(info.hGroupFiltered(2).MarkerFaceColor, 'none');
+            testCase.verifyEqual(numel(info.hKept), 2);
+            lg = findobj(fig, 'Type', 'legend');
+            str = lg.String;
+            testCase.verifyEqual(nnz(contains(str, '[1] y-even (meveny = +1): ')), 2);
+            testCase.verifyEqual(nnz(contains(str, '[2] y-odd (meveny = -1): ')), 2);
+            testCase.verifyEqual(nnz(contains(str, 'pass: ')), 1);
+            % one star series for all groups, labelled group:solution number
+            testCase.verifyEqual(numel(info.hStar), 1);
+            txt = findobj(info.ax, 'Type', 'text');
+            testCase.verifyTrue(any(strcmp(strtrim({txt.String}), '1:2')));
+            % default labels
+            [~, ~, infoD] = testCase.makePlot({dsE, dsO});
+            testCase.verifyEqual(infoD.groupLabels, {'group 1', 'group 2'});
+        end
+
+        function groupedFileName(testCase)
+            tmp = testCase.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture);
+            [dsE, dsO] = testCase.syntheticParityPair();
+            % the parity token is replaced, the rest of the name is kept
+            [~, ~, info] = testCase.makePlot({dsE, dsO}, 'datLoc', tmp.Folder, 'savePlots', 1);
+            expPng = fullfile(tmp.Folder, ['th330nm_holeRib2_gen_0a1b2c3d_sx0_pml2000nm_' ...
+                                           'optfull_X0_Yboth_Z0_mechQvsFreq.png']);
+            testCase.verifyEqual(info.pngFile, expPng);
+            testCase.verifyEqual(exist(expPng, 'file'), 2);
+            % same result whatever the order of the groups
+            [~, ~, infoR] = testCase.makePlot({dsO, dsE}, 'datLoc', tmp.Folder, 'savePlots', 1);
+            testCase.verifyEqual(infoR.pngFile, expPng);
+            % groups that do not differ in the parity token only
+            dsX = dsO;  dsX.P.fileBase = 'other_device_X0_Y-1_Z0';
+            [~, ~, infoX] = testCase.makePlot({dsE, dsX}, 'datLoc', tmp.Folder, 'savePlots', 1);
+            testCase.verifyEqual(infoX.pngFile, ...
+                fullfile(tmp.Folder, [dsE.P.fileBase, '_grouped_mechQvsFreq.png']));
+            % explicit fileBase wins
+            [~, ~, infoF] = testCase.makePlot({dsE, dsO}, 'datLoc', tmp.Folder, ...
+                                              'savePlots', 1, 'fileBase', 'mine');
+            testCase.verifyEqual(infoF.pngFile, fullfile(tmp.Folder, 'mine_mechQvsFreq.png'));
+            % the single-ds name is unchanged
+            [~, ~, infoS] = testCase.makePlot(dsO, 'datLoc', tmp.Folder, 'savePlots', 1);
+            testCase.verifyEqual(infoS.pngFile, ...
+                fullfile(tmp.Folder, [dsO.P.fileBase, '_mechQvsFreq.png']));
+        end
+
+        function groupedFailedRunAndInputErrors(testCase)
+            [dsE, dsO] = testCase.syntheticParityPair();
+            % RunNanobeamFEM returns ds = [] when a pass failed: empty group
+            [~, pass, info] = testCase.verifyWarning( ...
+                @() testCase.makePlot({dsE, []}), 'PlotMechQvsFreq:noMech');
+            testCase.verifyEqual(pass', [false true false false false false]);
+            testCase.verifyEqual(info.group', ones(1,6));
+            testCase.verifySize(info.hGroupKept, [1 2]);
+            testCase.verifyFalse(isgraphics(info.hGroupKept(2)));
+            % per-group locInd given explicitly
+            [~, ~, infoL] = testCase.makePlot({dsE, dsO}, 'locInd', {[], [2 9]});
+            testCase.verifyEqual(infoL.isLoc', logical([1 1 1 1 1 1, 0 1 0 0]));
+            testCase.verifyError(@() PlotMechQvsFreq({dsE, dsO}, 'groupLabels', {'a'}, ...
+                'Visible', 'off'), 'PlotMechQvsFreq:badGroups');
+            testCase.verifyError(@() PlotMechQvsFreq({dsE, dsO}, 'zeroG0', [true false true], ...
+                'Visible', 'off'), 'PlotMechQvsFreq:badGroups');
+            testCase.verifyError(@() PlotMechQvsFreq({dsE, dsO}, 'locInd', [1 2], ...
+                'Visible', 'off'), 'PlotMechQvsFreq:badGroups');
+            testCase.verifyError(@() PlotMechQvsFreq({dsE, 5}, 'Visible', 'off'), ...
+                'PlotMechQvsFreq:badGroups');
+            testCase.verifyError(@() PlotMechQvsFreq(dsE, 'locInd', {1}, 'Visible', 'off'), ...
+                'PlotMechQvsFreq:badGroups');
+            close all hidden
+        end
+
+        function singleInputGetsTheNewInfoFields(testCase)
+            ds = testCase.syntheticDs();
+            [~, pass, info] = testCase.makePlot(ds);
+            testCase.verifyEqual(info.group', ones(1,6));
+            testCase.verifyEqual(info.modeIdx', 1:6);
+            testCase.verifyEqual(info.modes.pass', pass);
+            testCase.verifyEqual(info.modes.mode(info.modes.pass), 2);
+            testCase.verifySize(info.hGroupKept, [1 1]);
         end
     end
 end
