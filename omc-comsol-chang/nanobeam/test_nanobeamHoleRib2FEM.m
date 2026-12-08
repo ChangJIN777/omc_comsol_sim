@@ -75,6 +75,7 @@ P.solveMechPML = 1;                         % in-line PML on each physical end -
 P.extractLocMechModes = 1;
 P.plotgeom = 1;  P.storeMPH = 1;
 P.plotMech = 1*P.solveMech;  P.plotOpt = 1*P.solveOpt;  P.plotStrCpl = 0;
+P.plotMechQ = 1*P.solveMech;                % 1: plot mechanical Q vs frequency, all solved modes (PlotMechQvsFreq)
 P.rethrowErrors = 1;                        % do not swallow errors in RunNanobeamFEM
 
 %% mechanics
@@ -106,6 +107,7 @@ P.oQmin = 1e3;                              % loaded cavity (MN_Left = 5): Q may
 P.gomOptMode = 'maxQ';                      % optical mode used by CalcGOM (default: 1)
 
 P.g0min = 80e3;
+P.mQmin = 1e7;                              % min mechanical (radiation) Q for the star in the Q-vs-frequency plot
 P.zSiV = {[1 1 1]};  P.xSlc = 0;  P.ySlc = 0;  P.zSlc = 0;
 P.max_dof = 8e6;
 
@@ -129,4 +131,13 @@ switch stage
         mphlaunch(model);
     case 'run'
         [ds,model] = RunNanobeamFEM(P,datLoc);
+        if isfield(P,'plotMechQ') && P.plotMechQ
+            % Q vs frequency for ALL solved mechanical modes. Star: Q >= P.mQmin
+            % and |g0| >= P.g0min (Q alone when g_OM was not computed).
+            [figQ,passQ] = PlotMechQvsFreq(ds,'mQmin',P.mQmin,'g0min',P.g0min, ...
+                                           'datLoc',datLoc,'savePlots',1);
+        end
+        % Re-plot from a saved result, no re-solve (the .mat holds ds):
+        %   S = load(fullfile(datLoc,'<fileBase>.mat'));
+        %   PlotMechQvsFreq(S.ds,'mQmin',1e7,'g0min',80e3);
 end
