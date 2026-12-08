@@ -29,6 +29,11 @@ function P = holeRib2DefaultParams(P)
 %            hxTaperPrefac latTaperPrefac.   [] = no section on that side.
 %   P.lay    transLen stripL stripR outerWL outerWR ([] = cavity width on the
 %            left, rib2 width on the right, as the notebook)
+%            cavBufL, cavBufR (NOT added by default; set them to use them):
+%                          cavity block end beyond the CENTRE of the outermost
+%                          hole on that side = spacing to the shield [m].
+%                          Absent or [] = P.cav.a (the notebook's buffer).
+%                          See createHoleRib2Geom.
 %            Only with P.cav = [] (the fields are not added otherwise):
 %            centerLen 0   length of the plain beam that replaces the cavity
 %                          block; 0 = the two shields butt. x = 0 is its midpoint.

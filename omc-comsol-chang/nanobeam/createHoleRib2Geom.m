@@ -12,6 +12,15 @@ function P = createHoleRib2Geom(P)
 %
 %   FRAME  x = 0 at the true centre hole, x beam axis, y width.
 %
+%   CAVITY-SHIELD SPACING  P.lay.cavBufL / P.lay.cavBufR [m]: the cavity block
+%   ends this far beyond the CENTRE of the outermost hole on that side (left =
+%   the first waveguide-coupler hole, right = the last mirror hole). Absent or
+%   [] = P.cav.a, the notebook's cavity_buffer. The rib2 cells (or the width
+%   transition, when P.cav.w ~= beamW) start right there, so the solid gap
+%   from the hole EDGE is cavBuf - hx/2 of that hole; it must be at least
+%   P.minFeature. Generator with a cavity only (ignored for P.cav = [] and
+%   for P.geomJSON).
+%
 %   NO CAVITY  P.cav = [] (generator), or a JSON without cavity_beam segment and
 %   without holes: shield-only device [stripL] [rib2L] [centre] [rib2R] [stripR].
 %   The centre is a plain beam of length P.lay.centerLen (0 = the shields butt
@@ -122,11 +131,29 @@ x   = x - x(c.WN + c.MNL + c.TN);                    % true centre hole -> 0
 R.holes = [x lat hx hy];
 R.xCtr  = 0;
 R.th    = NaN;
-seg   = [x(1)-c.a, x(end)+c.a, c.w, c.w, 4];         % cavity_buffer = a
+bufL  = cavBuffer(P, 'cavBufL', c.a, hx(1));          % default cavity_buffer = a
+bufR  = cavBuffer(P, 'cavBufR', c.a, hx(end));
+seg   = [x(1)-bufL, x(end)+bufR, c.w, c.w, 4];
 cells = zeros(0,7);
 [seg, cells] = attach(seg, cells, P.rib2R, +1, c.w, P.lay.stripR, P.lay.outerWR, P.lay.transLen);
 [seg, cells] = attach(seg, cells, P.rib2L, -1, c.w, P.lay.stripL, P.lay.outerWL, P.lay.transLen);
 R.seg = seg;  R.cells = cells;  R.raw = [];
+end
+
+function b = cavBuffer(P, name, def, hxEnd)
+%CAVBUFFER  P.lay.(name) if set, else def; >= half the end hole + P.minFeature.
+b = def;
+if ~isfield(P.lay, name) || isempty(P.lay.(name)), return, end
+b = P.lay.(name);
+validateattributes(b, {'numeric'}, {'scalar','real','finite','positive'}, ...
+    mfilename, ['P.lay.', name]);
+gap = b - hxEnd/2;
+if gap < P.minFeature - 1e-12
+    error('holeRib2:cavBufTooShort', ...
+        ['P.lay.%s = %g nm leaves %g nm of solid beam beyond the outermost hole ' ...
+         '(half-axis %g nm); P.minFeature = %g nm.'], ...
+        name, b*1e9, gap*1e9, hxEnd/2*1e9, P.minFeature*1e9);
+end
 end
 
 function R = genRawNoCav(P)

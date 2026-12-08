@@ -29,6 +29,11 @@ P.cav.TN  = 5;     % defect (taper) holes on EACH side of the centre hole
 P.cav.MNL = 5;     % mirror holes, left of the defect
 P.cav.MNR = 18;    % mirror holes, right of the defect
 P.cav.WN  = 5;     % waveguide-coupler holes at the far left (sizes ramp from wgHoleMin to full size)
+% ---- cavity-to-shield spacing (optional; absent = P.cav.a, as the notebook) ----
+% Solid beam from the CENTRE of the outermost hole to the cavity block end, where
+% the rib2 cells (or the width transition) start. Gap from the hole edge = cavBuf - hx/2.
+% P.lay.cavBufL = 2e-6;   % left side [m]  (outermost hole = first waveguide-coupler hole)
+% P.lay.cavBufR = 2e-6;   % right side [m] (outermost hole = last mirror hole)
 P.cav.wgHoleMin = 100e-9; 
 P.cav.wgLatPrefac = 0.983; 
 % ---- no OMC cavity: shield-only device [stripL] [rib2L] [centre] [rib2R] [stripR] ----

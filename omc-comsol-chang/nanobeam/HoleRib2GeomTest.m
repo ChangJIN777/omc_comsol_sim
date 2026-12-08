@@ -199,6 +199,49 @@ classdef HoleRib2GeomTest < matlab.unittest.TestCase
             testCase.verifyTrue(startsWith(A.fileBase, 'th330nm_holeRib2_gen_'));
         end
 
+        function cavityShieldSpacing(testCase)
+            % P.lay.cavBufL / cavBufR move each shield; default = P.cav.a
+            base = struct('th',330e-9,'rxtal',0);
+            P0 = createHoleRib2Geom(base);  D0 = P0.dev;
+            testCase.verifyFalse(isfield(P0.lay,'cavBufL'));       % not added by default
+            % explicit default (= a) and [] give the same device
+            PA = base;  PA.lay.cavBufL = P0.cav.a;  PA.lay.cavBufR = [];
+            DA = createHoleRib2Geom(PA).dev;
+            testCase.verifyEqual(DA.seg, D0.seg, 'AbsTol', 1e-15);
+            testCase.verifyEqual(DA.cells, D0.cells, 'AbsTol', 1e-15);
+            % right buffer 2 um: right shield and strip shift by 2 um - a, left unchanged
+            b = 2e-6;  sh = b - P0.cav.a;
+            PB = base;  PB.lay.cavBufR = b;
+            DB = createHoleRib2Geom(PB).dev;
+            cav = DB.seg(DB.seg(:,5) == 4, :);
+            testCase.verifyEqual(cav(2), max(DB.holes(:,1)) + b, 'AbsTol', 1e-15);
+            testCase.verifyEqual(cav(1), D0.seg(D0.seg(:,5) == 4, 1), 'AbsTol', 1e-15);
+            R0 = D0.cells(:,7) > 0;  RB = DB.cells(:,7) > 0;
+            testCase.verifyEqual(DB.cells(RB,1), D0.cells(R0,1) + sh, 'AbsTol', 1e-13);
+            testCase.verifyEqual(DB.cells(~RB,:), D0.cells(~R0,:), 'AbsTol', 1e-15);
+            testCase.verifyEqual(DB.cells(find(RB,1),1) - DB.cells(find(RB,1),2)/2, cav(2), 'AbsTol', 1e-13);
+            testCase.verifyEqual(DB.xR, D0.xR + sh, 'AbsTol', 1e-13);
+            testCase.verifyEqual(DB.xL, D0.xL, 'AbsTol', 1e-15);
+            testCase.verifyEqual(DB.holes, D0.holes, 'AbsTol', 1e-15);
+            testCase.verifyLessThan(max(abs(DB.seg(2:end,1) - DB.seg(1:end-1,2))), 1e-15);
+            % left buffer: left shield shifts outward
+            PC = base;  PC.lay.cavBufL = 1.5e-6;
+            DC = createHoleRib2Geom(PC).dev;
+            L0 = D0.cells(:,7) < 0;  LC = DC.cells(:,7) < 0;
+            testCase.verifyEqual(DC.cells(LC,1), D0.cells(L0,1) - (1.5e-6 - P0.cav.a), 'AbsTol', 1e-13);
+            % too short (gap < minFeature) and invalid values error
+            PD = base;  PD.lay.cavBufR = P0.cav.hx/2 + 10e-9;
+            testCase.verifyError(@() createHoleRib2Geom(PD), 'holeRib2:cavBufTooShort');
+            PE = base;  PE.lay.cavBufL = -1e-6;
+            testCase.verifyError(@() createHoleRib2Geom(PE), 'MATLAB:createHoleRib2Geom:expectedPositive');
+            % file name: a new buffer gives a new name, the default device keeps its own
+            fb = @(Q) CreateFileBase(setfield(setfield(setfield(Q,'celltype','holeRib2'), ...
+                'xsect','rect'),'mevenx',0)).fileBase;
+            base2 = base;  base2.meveny = 1;  base2.mevenz = 1;
+            PF = base2;  PF.lay.cavBufR = b;
+            testCase.verifyNotEqual(fb(PF), fb(base2));
+        end
+
         function noCavityButtedShields(testCase)
             % P.cav = [], centerLen = 0 (default): the two shields butt at x = 0
             P0 = struct('th',330e-9,'rxtal',0);  P0.cav = [];
