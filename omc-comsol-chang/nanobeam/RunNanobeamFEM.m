@@ -190,7 +190,10 @@ try
     mModes = ds.mfem.locInd;
 %     disp(mModes)
     if P.calcG && isfield(P,'g0min')
-        highGmodes = find(abs(ds.cpl.gOM)>ds.P.g0min);
+        % gOM is (optical solution, mechanical solution): take the COLUMN
+        % subscripts, not linear indices (wrong when the optical row > 1)
+        [~, mCol]  = find(abs(real(ds.cpl.gOM)) > ds.P.g0min);
+        highGmodes = reshape(unique(mCol),1,[]);   % row, as locInd
         mModes = intersect(mModes,highGmodes);
     end
     %%
