@@ -297,8 +297,8 @@ elseif nwgm>0 && isfield(P, 'wgmTaper') %&& ~strcmp(P.wgmTaperFunc,'linearEndMax
             error('Hole height in end taper too large relative to lattice constant');
         end
 
-        if (hx_hole(nholes+nctr+nPhM+k-1) < 150e-9) ||...
-           (hy_hole(nholes+nctr+nPhM+k-1) < 150e-9)
+        if (hx_hole(nholes+nctr+nPhM+k-1) < 50e-9) ||...
+           (hy_hole(nholes+nctr+nPhM+k-1) < 50e-9)
             error('Hole size too small for lithography')
         end
     end

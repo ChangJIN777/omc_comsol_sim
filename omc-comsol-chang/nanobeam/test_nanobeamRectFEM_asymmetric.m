@@ -22,8 +22,8 @@
 clear; close all; clc
 
 %% ===== front panel: per-side hole counts =====
-MN_R = 14;                              % # mirror holes, RIGHT of the defect
-MN_L = 6;                               % # mirror holes, LEFT of the defect
+MN_R = 18;                              % # mirror holes, RIGHT of the defect
+MN_L = 4;                               % # mirror holes, LEFT of the defect
 WN_R = 0;                               % # waveguide-mirror taper holes at the RIGHT end (0 = none)
 WN_L = 5;                               % # waveguide-mirror taper holes at the LEFT end (0 = none)
 
@@ -38,13 +38,13 @@ P.a = 515e-9;                           % nominal lattice constant
 P.w = 750e-9;                           % beam width
 P.theta = 45;                           % etch angle in degrees (no effect for rect cross section)
 P.th = 330e-9;                          % beam thickness
-P.hx = 210e-9;                          % nominal hole height (along x-axis)
-P.hy = 490e-9;                          % nominal hole width (along y-axis)
+P.hx = 212e-9;                          % nominal hole height (along x-axis)
+P.hy = 495e-9;                          % nominal hole width (along y-axis)
 
 % defect (cavity taper) params - shared by both sides so the halves meet at the centre
-P.ndef = 4;                             % # of holes in 1/2 defect region (includes the centre hole)
-P.maxdef = 0.18;                        % defect percentage
-P.oblong = 1.34;                        % oblong parameter (zero if holes are not changed)
+P.ndef = 5;                             % # of holes in 1/2 defect region (includes the centre hole)
+P.maxdef = 0.1345;                        % defect percentage
+P.oblong = 1.77;                        % oblong parameter (zero if holes are not changed)
 
 % cavity taper params
 P.holeatctr = 1;                        % 1/0 for hole/dielectric in middle
@@ -64,12 +64,12 @@ P.useManualDefect = 0;     % 1 to specify defect-center dims directly
 % end waveguide mirror taper: RIGHT side (and the default for the left side)
 % The WN holes go from the mirror hole to the end hole below; they are only
 % built on a side whose WN is > 0.
-P.wgmTaper.func = 'cubic';              % taper function - linear, quadratic, cubic
+P.wgmTaper.func = 'linear';              % taper function - linear, quadratic, cubic
 P.wgmTaper.endtype = 'custom';          % taper to custom, maxdef, zero (or '') end hole
-P.wgmTaper.a_end = 650e-9;              % for endtype = 'custom': lattice constant of end hole
-P.wgmTaper.hx_end = 343e-9;             % for endtype = 'custom': hole height of end hole
-P.wgmTaper.hy_end = 300e-9;             % for endtype = 'custom': hole width of end hole
-% P.wgmTaper.maxdef_end = 0.094932;     % defect percentage - for endtype = 'maxdef'
+P.wgmTaper.a_end = 500e-9;              % for endtype = 'custom': lattice constant of end hole
+P.wgmTaper.hx_end = 140e-9;             % for endtype = 'custom': hole height of end hole
+P.wgmTaper.hy_end = 140e-9;             % for endtype = 'custom': hole width of end hole
+% P.wgmTaper.maxdef_end = 0;     % defect percentage - for endtype = 'maxdef'
 % P.wgmTaper.oblong_end = 2.9172;       % oblong parameter (zero if holes are not changed) - for endtype = 'maxdef'
 
 % end waveguide mirror taper: LEFT side. Fields set here REPLACE the same
@@ -112,14 +112,14 @@ P.plotMechQ = 1*(P.solveMech && P.solveMechPML);  % 1 to plot mechanical Q vs fr
 P.mevenx = 0;                           % MUST be 0: no x symmetry plane in the asymmetric cavity
 P.meveny = 1;                           % +/-1 to find even/odd mode about y
 P.mevenz = 1;                           % +/-1 to find even/odd mode about z (keep consistent with P.oevenz)
-P.freq = 6e9;                           % target mechanical frequency
+P.freq = 8.65e9;                           % target mechanical frequency
 P.mneigs = 20;                          % # of eignevalues to find (full beam: both x parities come back)
 P.mMesh = 1;                            % mesh quality for mechanical simulations
 P.mAdjMesh = 1;                         % adjust mesh if DOFs exceed max_dof
 
 % rotate crystal orientation of elasticity matrix
 % ccw rotation in deg from <100> inplane direction about <100> surface normal
-P.rxtal = 45;
+P.rxtal = 0;
 P.rxtalInFilename = 1;
 
 %% optical simulation parameters

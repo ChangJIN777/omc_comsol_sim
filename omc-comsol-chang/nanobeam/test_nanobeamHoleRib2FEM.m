@@ -19,12 +19,12 @@ P.xsect    = 'rect';
 P.beamMat  = 'diamond';
 P.anisoMat = 1;
 % ---- cavity (P.cav) ----
-P.cav.a   = 510e-9; 
-P.cav.hx  = 204e-9; 
-P.cav.hy  = 482e-9;
+P.cav.a   = 515e-9; 
+P.cav.hx  = 212e-9; 
+P.cav.hy  = 495e-9;
 P.cav.w   = 750e-9;
-P.cav.maxdef =  0.1414;
-P.cav.oblong =  1.55;
+P.cav.maxdef =  0.1345;
+P.cav.oblong =  1.77;
 P.cav.TN  = 5;     % defect (taper) holes on EACH side of the centre hole
 P.cav.MNL = 5;     % mirror holes, left of the defect
 P.cav.MNR = 18;    % mirror holes, right of the defect
@@ -32,10 +32,10 @@ P.cav.WN  = 5;     % waveguide-coupler holes at the far left (sizes ramp from wg
 % ---- cavity-to-shield spacing (optional; absent = P.cav.a, as the notebook) ----
 % Solid beam from the CENTRE of the outermost hole to the cavity block end, where
 % the rib2 cells (or the width transition) start. Gap from the hole edge = cavBuf - hx/2.
-P.lay.cavBufL = 5e-6;   % left side [m]  (outermost hole = first waveguide-coupler hole)
-P.lay.cavBufR = 5e-6;   % right side [m] (outermost hole = last mirror hole)
-P.cav.wgHoleMin = 100e-9; 
-P.cav.wgLatPrefac = 0.983; 
+P.lay.cavBufL = 2e-6;   % left side [m]  (outermost hole = first waveguide-coupler hole)
+P.lay.cavBufR = 2e-6;   % right side [m] (outermost hole = last mirror hole)
+P.cav.wgHoleMin = 140e-9; 
+P.cav.wgLatPrefac = 500/515; 
 % ---- no OMC cavity: shield-only device [stripL] [rib2L] [centre] [rib2R] [stripR] ----
 % Uncomment to remove the cavity. Keep the line AFTER every P.cav.* line above
 % (a later P.cav.TN = ... would silently turn P.cav back into a cavity). Needs
@@ -103,7 +103,7 @@ P.mevenyOddOptics = 0;                      % optics + g_OM in the meveny = -1 p
 P.mevenz = 0;
 P.freq   = 8.65e9;                             % TODO: centre of the rib2 gap (test_rib2_unitCell)
 P.mneigs = 40;                              % no x parity filter + PML modes
-P.mMesh  = 1;
+P.mMesh  = 2;
 P.mAdjMesh = 1;
 P.mEndBC = 'fixed';                         % used only when P.solveMechPML = 0
 P.PMLLen = 2e-6;                            % sweep it: Q must not depend on it

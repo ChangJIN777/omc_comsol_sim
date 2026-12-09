@@ -9,18 +9,18 @@ P.celltype = 'hole';                    % specify what type of unit cells we are
 P.beamMat = 'diamond';                  % beam material name
 P.anisoMat = 1;
 
-P.a = 515e-9;                           % nominal lattice constant
+P.a = 510e-9;                           % nominal lattice constant
 P.w = 750e-9;                           % beam width
 P.theta = 45;                           % etch angle in degrees (no effect for rect cross section)
 P.th = 330e-9;                          % beam thickness
-P.hx = 210e-9;                          % nominal hole height (along x-axis)
-P.hy = 490e-9;                          % nominal hole width (along y-axis)
+P.hx = 204e-9;                          % nominal hole height (along x-axis)
+P.hy = 482e-9;                          % nominal hole width (along y-axis)
 
 % hole params for symmetric cavity / right half of asymmetric cavity
 P.nholes = 18;                          % # holes in 1/2 beam length
-P.ndef = 4;                             % # of holes in 1/2 defect region
-P.maxdef = 0.18;                     % defect percentage
-P.oblong = 1.34;                      % oblong parameter (zero if holes are not changed)
+P.ndef = 5;                             % # of holes in 1/2 defect region
+P.maxdef = 0.1108;                     % defect percentage
+P.oblong = 2.323;                      % oblong parameter (zero if holes are not changed)
 
 % cavity taper params
 P.holeatctr = 1;                        % 1/0 for hole/dielectric in middle
