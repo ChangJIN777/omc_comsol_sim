@@ -159,14 +159,11 @@ try
         disp('loading existing simulation results...')
         load([datLoc,matFile(1).name])
         model = mphload([datLoc,mphFile(1).name]);
-        ds.P.calcS = P.calcS;
-        ds.P.plotStrCpl = P.plotStrCpl;
-        ds.P.plotMech = P.plotMech;
-        ds.P.zSiV = P.zSiV;
-        ds.P.xSlc = P.xSlc;
-        ds.P.ySlc = P.ySlc;
-        ds.P.zSlc = P.zSlc;
-        ds.P.LStats = P.LStats;
+        % post-processing settings of THIS call override the stored ones;
+        % copy only the fields the caller set (not every front panel has LStats)
+        for fn = {'calcS','plotStrCpl','plotMech','zSiV','xSlc','ySlc','zSlc','LStats'}
+            if isfield(P,fn{1}), ds.P.(fn{1}) = P.(fn{1}); end
+        end
         P = ds.P;
     end
     
