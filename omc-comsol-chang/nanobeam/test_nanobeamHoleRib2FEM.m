@@ -81,7 +81,7 @@ P.nbeam  = 2.386;
 
 %% what to solve
 P.solveMech = 1;
-P.solveOpt  = 1;                            % v1: mechanics only. v2: 1
+P.solveOpt  = 0;                            % v1: mechanics only. v2: 1
 P.calcG = 1*(P.solveMech && P.solveOpt);
 P.calcS = 0;
 P.solveMechPML = 1;                         % in-line PML on each physical end -> Q
@@ -103,7 +103,7 @@ P.mevenyOddOptics = 0;                      % optics + g_OM in the meveny = -1 p
 P.mevenz = 0;
 P.freq   = 8.65e9;                             % TODO: centre of the rib2 gap (test_rib2_unitCell)
 P.mneigs = 40;                              % no x parity filter + PML modes
-P.mMesh  = 3;
+P.mMesh  = 1;
 P.mAdjMesh = 1;
 P.mEndBC = 'fixed';                         % used only when P.solveMechPML = 0
 P.PMLLen = 2e-6;                            % sweep it: Q must not depend on it

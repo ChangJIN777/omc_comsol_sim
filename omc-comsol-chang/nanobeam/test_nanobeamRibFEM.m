@@ -100,7 +100,7 @@ P.mAdjMesh = 1;                         % adjust mesh if DOFs exceed max_dof
 P.mEndBC = 'lowreflecting';             % beam-end BC: 'lowreflecting' (template) or 'fixed'
 
 % crystal orientation: the template's stiffness tensor is unrotated
-P.rxtal = 45;
+P.rxtal = 0;
 P.rxtalInFilename = 1;
 
 %% optical simulation parameters
