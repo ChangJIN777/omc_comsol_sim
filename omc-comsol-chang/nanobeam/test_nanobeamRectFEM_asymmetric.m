@@ -34,17 +34,17 @@ P.celltype = 'hole';                    % specify what type of unit cells we are
 P.beamMat = 'diamond';                  % beam material name
 P.anisoMat = 1;
 
-P.a = 515e-9;                           % nominal lattice constant
+P.a = 510e-9;                           % nominal lattice constant
 P.w = 750e-9;                           % beam width
 P.theta = 45;                           % etch angle in degrees (no effect for rect cross section)
 P.th = 330e-9;                          % beam thickness
-P.hx = 212e-9;                          % nominal hole height (along x-axis)
-P.hy = 495e-9;                          % nominal hole width (along y-axis)
+P.hx = 204e-9;                          % nominal hole height (along x-axis)
+P.hy = 482e-9;                          % nominal hole width (along y-axis)
 
 % defect (cavity taper) params - shared by both sides so the halves meet at the centre
 P.ndef = 5;                             % # of holes in 1/2 defect region (includes the centre hole)
-P.maxdef = 0.1345;                        % defect percentage
-P.oblong = 1.77;                        % oblong parameter (zero if holes are not changed)
+P.maxdef = 0.1414;                        % defect percentage
+P.oblong = 1.55;                        % oblong parameter (zero if holes are not changed)
 
 % cavity taper params
 P.holeatctr = 1;                        % 1/0 for hole/dielectric in middle
@@ -114,7 +114,7 @@ P.meveny = 1;                           % +/-1 to find even/odd mode about y
 P.mevenz = 1;                           % +/-1 to find even/odd mode about z (keep consistent with P.oevenz)
 P.freq = 8.65e9;                           % target mechanical frequency
 P.mneigs = 20;                          % # of eignevalues to find (full beam: both x parities come back)
-P.mMesh = 1;                            % mesh quality for mechanical simulations
+P.mMesh = 2;                            % mesh quality for mechanical simulations
 P.mAdjMesh = 1;                         % adjust mesh if DOFs exceed max_dof
 
 % rotate crystal orientation of elasticity matrix

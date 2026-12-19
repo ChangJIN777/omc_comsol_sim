@@ -126,7 +126,7 @@ P.extractLocMechModes = 0;              % if we are filtering mode based on how 
 
 % rotate crystal orientation of elasticity matrix
 % ccw rotation in deg from <100> inplane direction about <100> surface normal
-P.rxtal = 0;
+P.rxtal = 45;
 P.rxtalInFilename = 1;
 
 %% optical simulation parameters

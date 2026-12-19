@@ -10,9 +10,9 @@ P.beamMat = 'diamond';                  % beam material name
 P.anisoMat = 1;
 
 P.a = 529e-9;                           % nominal lattice constant
-P.w = 758.82e-9;                           % beam width
+P.w = 819.5e-9;                           % beam width
 P.theta = 30;                           % etch angle in degrees (no effect for rect cross section)
-P.th = 399.74e-9;                          % beam thickness
+P.th = 333e-9;                          % beam thickness
 P.hx = 197e-9;                          % nominal hole height (along x-axis)
 P.hy = 578e-9;                          % nominal hole width (along y-axis)
 % fit the sem of the fabricated omc 
@@ -80,7 +80,7 @@ if P.useManualGeom
     if isempty(scriptDir)
         scriptDir = pwd;                % e.g. run as a section
     end
-    P.semFile = fullfile(scriptDir,'SEM_data','omc_v2_dose440_a0MN5w1.csv');
+    P.semFile = fullfile(scriptDir,'SEM_data','omc_v2_dose430_a0MN3w1.csv');
     P.semCenterHole = [];               % file hole index of the cavity centre; [] = from hx/hy symmetry
     P.semHalf = 'both';                 % 'both' (asymCav = 1) | 'average' | 'right' | 'left'
     P.semEndTaper = 'holes';            % one-sided end taper: 'holes' | 'wvgmir' | 'drop'
@@ -189,12 +189,12 @@ P.meveny = 1;                           % +/-1 to find even/odd mode about y
 P.mevenz = 1;                           % +/-1 to find even/odd mode about z
 P.freq = 8e9;                           % target mechanical frequency
 P.mneigs = 20;                          % # of eignevalues to find
-P.mMesh = 3;                            % mesh quality for mechanical simulations
+P.mMesh = 1;                            % mesh quality for mechanical simulations
 P.mAdjMesh = 1;                         % adjust mesh if DOFs exceed max_dof
 
 % rotate crystal orientation of elasticity matrix
 % ccw rotation in deg from <100> inplane direction about <100> surface normal
-P.rxtal = 0;
+P.rxtal = 45;
 P.rxtalInFilename = 1;
 
 %% optical simulation parameters

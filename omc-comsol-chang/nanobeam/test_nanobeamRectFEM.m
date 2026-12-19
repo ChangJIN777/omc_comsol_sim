@@ -19,8 +19,8 @@ P.hy = 482e-9;                          % nominal hole width (along y-axis)
 % hole params for symmetric cavity / right half of asymmetric cavity
 P.nholes = 18;                          % # holes in 1/2 beam length
 P.ndef = 5;                             % # of holes in 1/2 defect region
-P.maxdef = 0.1108;                     % defect percentage
-P.oblong = 2.323;                      % oblong parameter (zero if holes are not changed)
+P.maxdef = 0.1315;                     % defect percentage
+P.oblong = 1.6361;                      % oblong parameter (zero if holes are not changed)
 
 % cavity taper params
 P.holeatctr = 1;                        % 1/0 for hole/dielectric in middle
