@@ -11,9 +11,9 @@ P.maxdef = 0.15;                     % defect percentage
 P.oblong = 0.7265;                      % oblong parameter (zero if holes are not changed)
 % unit cell params 
 % for the mirror region 
-P.a = 510e-9;              % lattice constant 
-P.hx = 204e-9;              % the diameter of the hole in x 
-P.hy = 482e-9;              % the diameter of the hole in y
+P.a = 515e-9;              % lattice constant 
+P.hx = 212e-9;              % the diameter of the hole in x 
+P.hy = 495e-9;              % the diameter of the hole in y
 % % for the defect region 
 % P.a = (1-P.maxdef)*650e-9;              % lattice constant 
 % P.hx = ((1-P.maxdef)^(1-P.oblong))*343e-9;              % the diameter of the hole in x 
@@ -55,7 +55,7 @@ P.nbeam = 2.386; % the refractive index of diamond at telecom
 P.mbeveny = 0;                          % 1 to find even mechanical mode about y
 P.mbevenz = 0;                          % 1 to find even mechanical mode about z
 P.freq = 3e9;                             % target frequency - set to 0 for bandstructure simulations
-P.meshSize = 1;                         % mesh quality for mechanical simulations
+P.meshSize = 3;                         % mesh quality for mechanical simulations
 P.fixed_bc = 0;                       % 1 to fixed the boundaries for xz planes at y = +/- w/2
 
 P.anisoMat = 1;

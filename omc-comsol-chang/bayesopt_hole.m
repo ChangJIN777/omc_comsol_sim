@@ -30,19 +30,19 @@ A   = unitCellAdapter_hole();
 cfg = A.defaultCfg();           % every default and its source is in the adapter
 
 %% ===================== CONFIGURATION =====================
-cfg.solverBackend = 'surrogate';
-% cfg.solverBackend = 'comsol';
+% cfg.solverBackend = 'surrogate';
+cfg.solverBackend = 'comsol';
 
 % --- design variables: bounds in INTEGER nm ---------------------------------
 % TODO(confirm): the box of python-scripts/configs/bounds.yaml (a 400-900,
 % w 500-900, t 100-400 nm; hole semi-axes hx 80-500, hy 100-600 nm, i.e.
 % diameters 160-1000 and 200-1200), with the hole diameters cut where
 % holeFabOK can never pass (a - hx >= 50 nm, bw - hy >= 148 nm).
-cfg.vars.a.search  = true;   cfg.vars.a.bounds  = [400 900];
-cfg.vars.bw.search = true;   cfg.vars.bw.bounds = [500 900];
-cfg.vars.th.search = true;   cfg.vars.th.bounds = [100 400];
-cfg.vars.hx.search = true;   cfg.vars.hx.bounds = [160 850];   % FULL diameter
-cfg.vars.hy.search = true;   cfg.vars.hy.bounds = [200 750];   % FULL diameter
+cfg.vars.a.search  = true;   cfg.vars.a.bounds  = [300 1000];
+cfg.vars.bw.search = true;   cfg.vars.bw.bounds = [300 700];
+cfg.vars.th.search = true;   cfg.vars.th.bounds = [100 500];
+cfg.vars.hx.search = true;   cfg.vars.hx.bounds = [160 900];   % FULL diameter
+cfg.vars.hy.search = true;   cfg.vars.hy.bounds = [200 600];   % FULL diameter
 % To hold one fixed:  cfg.vars.th.search = false;  cfg.vars.th.fixed = 250e-9;
 
 cfg.fixArea = false;         % true: hy = A0/hx (then cfg.vars.hy.search = false)
@@ -70,7 +70,7 @@ cfg.optX.llTol        = 0;          % guided: f < c/(2a)*(1 - llTol); 0 = strict
 cfg.gapField  = 'sym';              % y-even sector
 cfg.gapSelect = 'breathing';        % largest-ratio gap with a y-polarized edge
 cfg.mechGap.fyThresh = 0.5;         % edge band counts as breathing: mean fy >= this
-cfg.mechGap.fWindow  = [2.5e9 20e9];% Hz; the gap centre must lie in here
+cfg.mechGap.fWindow  = [5e9 10e9];% Hz; the gap centre must lie in here
 
 % --- score (HIGHER is better; the Python constants) -----------------------------
 % score = G_o + df_m[GHz] - pen_g - soft(pen_of) - soft(pen_lc) - soft(pen_mf)
