@@ -162,9 +162,13 @@ if P.oAdjMesh
         pause(2);
         try 
             % solve eigenvalue problem
-            osolv.runAll;
+            runSolverChecked(model, 'osolv', 'optical', dofs);
             ok = 1;
         catch lasterror
+            % a lost server cannot be fixed by coarsening the mesh
+            if strcmp(lasterror.identifier,'SolveNanobeamFEM:serverLost')
+                rethrow(lasterror);
+            end
             % if memory runs out while solving even though dofs < maxdof,
             % reduce mesh quality
             disp(lasterror.message)
@@ -186,8 +190,13 @@ if P.oAdjMesh
             ofem.dofs = dofs;
         end 
     end %of: while (ok == 0) && (ofem.mesh < 10)
+    if ~ok
+        error('SolveNanobeamFEM:solveFailed', ...
+              'Optical solve failed at every mesh level up to %d (last estimate %d DOFs).', ...
+              ofem.mesh, dofs);
+    end
 else
-    osolv.runAll;
+    runSolverChecked(model, 'osolv', 'optical', NaN);
 end
 
 % rename tags of datasets
@@ -350,10 +359,14 @@ if P.mAdjMesh
         pause(2);
         try 
             % solve eigenvalue problem
-            msolv.runAll;
+            runSolverChecked(model, 'msolv', 'mechanical', dofs);
             ok = 1;
             %display('Solving done')
         catch lasterror
+            % a lost server cannot be fixed by coarsening the mesh
+            if strcmp(lasterror.identifier,'SolveNanobeamFEM:serverLost')
+                rethrow(lasterror);
+            end
             % if memory runs out while solving even though dofs < maxdof,
             % reduce mesh quality
             disp(lasterror.message)
@@ -376,6 +389,11 @@ if P.mAdjMesh
             mfem.dofs = dofs;
         end 
     end %of: while (ok == 0) && (mfem.mesh < 10)
+    if ~ok
+        error('SolveNanobeamFEM:solveFailed', ...
+              'Mechanical solve failed at every mesh level up to %d (last estimate %d DOFs).', ...
+              mfem.mesh, dofs);
+    end
 else
     disp(['Meshing with quality: ' num2str(P.mMesh)]);
     mesh.feature('size').set('custom','off').set('hauto',P.mMesh);
@@ -383,7 +401,7 @@ else
     % the PML and the phononic shield can be meshed differently to the beam.
     applyMeshOverrides(model, mesh, geomname, P);
     mesh.run;
-    msolv.runAll;
+    runSolverChecked(model, 'msolv', 'mechanical', NaN);
 end
 
 % rename tags of datasets
@@ -942,5 +960,35 @@ if any(strcmp(tag, cellstr(char(parent.feature.tags()))))
     sub = parent.feature(tag);
 else
     sub = parent.create(tag, type);
+end
+end
+
+% -------------------------------------------------------------------------
+
+function runSolverChecked(model, solTag, phase, dofs)
+%RUNSOLVERCHECKED Run solver sequence solTag, re-fetched by tag so the handle
+%   cannot be stale. On failure report phase/tag/DOFs and check whether the
+%   COMSOL server still answers: if not, throw SolveNanobeamFEM:serverLost so
+%   the mesh-coarsening retry loops above stop instead of retrying against a
+%   dead server (which otherwise shows only a Java NullPointerException at
+%   SolverSequenceClient.runAll).
+try
+    model.sol(solTag).runAll;
+catch err
+    fprintf(2, '%s solve failed: runAll on ''%s'', ~%g DOFs.\n', phase, solTag, dofs);
+    try
+        modelTags = cell(com.comsol.model.util.ModelUtil.tags());
+        solTags   = cell(model.sol.tags());
+        fprintf(2, '  server answers. models: {%s}; solver sequences: {%s}\n', ...
+                strjoin(modelTags, ', '), strjoin(solTags, ', '));
+    catch connErr
+        error('SolveNanobeamFEM:serverLost', ...
+              ['COMSOL server stopped answering during the %s solve (%s, ~%g DOFs). ' ...
+               'Likely out of memory or a server crash: check the server console, ' ...
+               'restart it, and lower P.max_dof / the number of eigenvalues.\n' ...
+               'Original error: %s\nProbe error: %s'], ...
+              phase, solTag, dofs, err.message, connErr.message);
+    end
+    rethrow(err);
 end
 end
