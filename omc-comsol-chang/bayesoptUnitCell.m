@@ -19,6 +19,20 @@ function results = bayesoptUnitCell(cfg, adapter)
 %   and, only for cfg.opticalMode = 'xpoint':
 %     solveOptical      @(P,cfg) -> O, the struct of solveOpticalX_hole
 %     surrogateOptical  @(P,cfg) -> eigenfrequencies at X in Hz (NOT physics)
+%   OPTIONAL, for a cell whose optical figure of merit is not the gap at X
+%   (unitCellAdapter_rib2). An adapter without these fields behaves exactly as
+%   before:
+%     opticalAnalysis   @(freqs,P,cfg) -> O; replaces opticalGapAtX on the
+%                       'surrogate' and 'stub' backends. O needs .status
+%                       ('failed' aborts the evaluation) and .message.
+%     score             @(O,mech,P,cfg) -> [score, terms]; replaces omcScoreGP.
+%                       mech = struct(midGap, gapSize, gapRat, status, info).
+%     scoreDefaults     @() -> the defaults that complete cfg.score
+%     opticalLog        struct: .header  text of the extra log columns
+%                               .row     @(cfg,O,terms) -> their text for one
+%                                        row (O and terms may be [])
+%                               .console @(O,terms) -> the optical part of the
+%                                        console line
 %
 %   OPTICAL X-POINT MODE. cfg.opticalMode = 'off' (default) | 'xpoint'.
 %     'off'     mechanical gap only, fitness = gapSize[GHz]*exp(-(detuning/sigma)^2).
@@ -31,6 +45,10 @@ function results = bayesoptUnitCell(cfg, adapter)
 %   cfg.gapSelect = 'breathing' is the Python mechanical rule (breathingGap,
 %   options in cfg.mechGap); it needs ds.<gapField>.fy, which runBands returns
 %   when P.exportFy = 1.
+%   cfg.gapSelect = 'complete' is the complete gap of several sectors
+%   (completeGap, options in cfg.mechGap; cfg.mechGap.sectors names the fields
+%   of ds to combine, default {'sym','asym'}). It needs the LOWEST bands of
+%   every sector, i.e. a mechanical eigenvalue shift at or near 0 Hz.
 %
 %   FAILED EVALUATIONS. cfg.failMode says what a failed solve or an
 %   unfabricable design returns:
@@ -94,9 +112,10 @@ assertKnownBackend(cfg.solverBackend);
 cfg.solverBackend = char(cfg.solverBackend);
 cfg.isDryRun = ~strcmp(cfg.solverBackend, 'comsol');
 cfg.cellName = adapter.name;
-if ~any(strcmp(cfg.gapSelect, {'bestScore', 'closest', 'widest', 'breathing'}))
+if ~any(strcmp(cfg.gapSelect, {'bestScore', 'closest', 'widest', 'breathing', 'complete'}))
     error('bayesoptUnitCell:badGapSelect', ...
-        'cfg.gapSelect must be ''bestScore'', ''closest'', ''widest'' or ''breathing''.');
+        ['cfg.gapSelect must be ''bestScore'', ''closest'', ''widest'', ', ...
+         '''breathing'' or ''complete''.']);
 end
 if ~any(strcmp(cfg.opticalMode, {'off', 'xpoint'}))
     error('bayesoptUnitCell:badOpticalMode', ...
@@ -116,7 +135,11 @@ if cfg.isXpoint
     % Complete cfg.score / cfg.optX: a partly filled struct keeps the defaults.
     if ~isfield(cfg, 'score'), cfg.score = struct(); end
     if ~isfield(cfg, 'optX'),  cfg.optX  = struct(); end
-    cfg.score = fillDefaults(cfg.score, omcScoreGP('defaults'));
+    if isfield(adapter, 'scoreDefaults')
+        cfg.score = fillDefaults(cfg.score, adapter.scoreDefaults());
+    else
+        cfg.score = fillDefaults(cfg.score, omcScoreGP('defaults'));
+    end
     if strcmp(cfg.failMode, 'zero')
         warning('bayesoptUnitCell:failModeZero', ...
             ['cfg.failMode = ''zero'' with cfg.opticalMode = ''xpoint'': a failed ', ...
@@ -127,6 +150,10 @@ end
 if strcmp(cfg.gapSelect, 'breathing')
     if ~isfield(cfg, 'mechGap'), cfg.mechGap = struct(); end
     cfg.mechGap = fillDefaults(cfg.mechGap, breathingGap('defaults'));
+end
+if strcmp(cfg.gapSelect, 'complete')
+    if ~isfield(cfg, 'mechGap'), cfg.mechGap = struct(); end
+    cfg.mechGap = fillDefaults(cfg.mechGap, completeGap('defaults'));
 end
 if strcmp(cfg.failMode, 'sentinel') && isempty(cfg.failScore)
     if ~cfg.isXpoint
@@ -193,7 +220,9 @@ if ~exist(cfg.itrPath, 'file')
     itr = fopen(cfg.itrPath, 'w');
     fprintf(itr, 'eval\t%s\tmidGap_Hz\tgapSize_Hz\tgapFrac\tobjective\tstatus', ...
         strjoin(labels, sprintf('\t')));
-    if cfg.isXpoint     % optical columns AFTER the existing ones
+    if cfg.isXpoint && isfield(adapter, 'opticalLog')
+        fprintf(itr, '%s', adapter.opticalLog.header);  % the adapter's own columns
+    elseif cfg.isXpoint % optical columns AFTER the existing ones
         fprintf(itr, ['\tG_o\tf_o_lo_Hz\tf_o_hi_Hz\tf_o_c_Hz\tlambda_c_nm\tnGuided', ...
             '\tf_LL_Hz\toptStatus\tpythonScore']);
     end
@@ -321,7 +350,7 @@ cfg.dryRunFailEvery = 0;             % N > 0: designs whose grid values sum to a
                                      % so a repeat fails again: deterministic)
 cfg.dryRunPrefname  = 'DRYRUN';
 cfg.gapField        = 'sym';         % which solveBands sector the gap is read from
-cfg.gapSelect       = 'bestScore';   % 'bestScore' | 'closest' | 'widest' | 'breathing'
+cfg.gapSelect       = 'bestScore';   % 'bestScore' | 'closest' | 'widest' | 'breathing' | 'complete'
 cfg.opticalMode     = 'off';         % 'off' | 'xpoint' (optical gap at X + omcScoreGP)
 cfg.failMode        = 'zero';        % 'zero' | 'nan' | 'sentinel': failed / unfabricable
 cfg.failScore       = [];            % fitness of a failure for 'sentinel'
@@ -366,7 +395,7 @@ D = designOf(x, cfg, adapter);
 if ~all(adapter.fabOK(D, cfg))
     objective = failObjective(cfg);
     logRow(cfg, adapter, nEval, D, NaN, NaN, NaN, objective, 'unfabricable', ...
-        opticalLogText(cfg, []));
+        extraLogText(cfg, adapter, []));
     return;
 end
 
@@ -378,6 +407,7 @@ P.datLoc = [cfg.rootLoc, cfg.filePrefix, sprintf('eval_%04d', nEval), ...
 
 midGap = NaN;  gapSize = NaN;  gapRat = NaN;
 O = [];
+gapInfo = struct();
 try
     if cfg.isXpoint
         % Optical first: seconds, against minutes for the mechanical sweep, so
@@ -409,7 +439,11 @@ try
     end
 
     % THE ONE SEAM for a different gap metric (e.g. a tracked band later).
-    [midGap, gapSize, gapRat, status] = pickGap(ds.(cfg.gapField), cfg);
+    if strcmp(cfg.gapSelect, 'complete')
+        [midGap, gapSize, gapRat, status, gapInfo] = pickCompleteGap(ds, cfg);
+    else
+        [midGap, gapSize, gapRat, status] = pickGap(ds.(cfg.gapField), cfg);
+    end
 catch ME
     % A failed solve is a legitimate outcome of a design, not a reason to
     % abandon a study that may already be COMSOL-hours deep.
@@ -417,7 +451,27 @@ catch ME
     warning('bayesoptUnitCell:evalFailed', 'eval %d failed: %s', nEval, ME.message);
     objective = failObjective(cfg);
     logRow(cfg, adapter, nEval, D, midGap, gapSize, gapRat, objective, status, ...
-        opticalLogText(cfg, O));
+        extraLogText(cfg, adapter, O));
+    return;
+end
+
+if cfg.isXpoint && isfield(adapter, 'score')
+    % Adapter-provided score and optical columns (unitCellAdapter_rib2).
+    mech = struct('midGap', midGap, 'gapSize', gapSize, 'gapRat', gapRat, ...
+        'status', status, 'info', gapInfo);
+    [score, terms] = adapter.score(O, mech, P, cfg);
+    if ~isfinite(score)
+        objective = failObjective(cfg);
+        status    = 'failed';
+    else
+        objective = -score + 0;         % bayesopt minimizes; -0 -> +0
+    end
+    fprintf('  eval %3d: %s -> %s  mech gap=%.4f GHz @ %.3f GHz  score=%.4f  [%s|opt %s]%s\n', ...
+        nEval, describeDesign(D, adapter), adapter.opticalLog.console(O, terms), ...
+        gapSize*1e-9, midGap*1e-9, score, status, O.status, ...
+        repmat('  [SYNTHETIC]', 1, cfg.isDryRun));
+    logRow(cfg, adapter, nEval, D, midGap, gapSize, gapRat, objective, status, ...
+        adapter.opticalLog.row(cfg, O, terms));
     return;
 end
 
@@ -480,11 +534,33 @@ switch cfg.solverBackend
         catch
         end
     case 'surrogate'
-        O = opticalGapAtX(adapter.surrogateOptical(P, cfg), P.a, cfg.optX);
+        O = analyseOptical(adapter.surrogateOptical(P, cfg), P, cfg, adapter);
         O.isSynthetic = true;
     case 'stub'
-        O = opticalGapAtX([], P.a, cfg.optX);
+        O = analyseOptical([], P, cfg, adapter);
         O.isSynthetic = true;
+end
+end
+
+%% ========================================================================
+function O = analyseOptical(freqs, P, cfg, adapter)
+%ANALYSEOPTICAL  Eigenfrequencies at X -> O: the adapter's own analysis if it
+%   has one, else the optical gap at X.
+if isfield(adapter, 'opticalAnalysis')
+    O = adapter.opticalAnalysis(freqs, P, cfg);
+else
+    O = opticalGapAtX(freqs, P.a, cfg.optX);
+end
+end
+
+%% ========================================================================
+function txt = extraLogText(cfg, adapter, O)
+%EXTRALOGTEXT  Optical columns of a row that has no score (unfabricable or
+%   failed): the adapter's own if it has them, else opticalLogText.
+if cfg.isXpoint && isfield(adapter, 'opticalLog')
+    txt = adapter.opticalLog.row(cfg, O, []);
+else
+    txt = opticalLogText(cfg, O);
 end
 end
 
@@ -591,6 +667,38 @@ end
 midGap  = mg(k);
 gapSize = gs(k);
 gapRat  = ratio(k);
+end
+
+%% ========================================================================
+function [midGap, gapSize, gapRat, status, info] = pickCompleteGap(ds, cfg)
+%PICKCOMPLETEGAP  Complete gap of the sectors cfg.mechGap.sectors (completeGap).
+%   info: fCeil, truncated, clipped, fLo, fHi (see completeGap); NaN / false
+%   when there are no bands ('stub' backend).
+sectors = cfg.mechGap.sectors;
+if ischar(sectors) || isstring(sectors), sectors = cellstr(sectors); end
+Fsec = cell(1, numel(sectors));
+for k = 1:numel(sectors)
+    if ~isfield(ds, sectors{k}) || ~isstruct(ds.(sectors{k})) ...
+            || ~isfield(ds.(sectors{k}), 'F')
+        error('bayesoptUnitCell:noSector', ...
+            ['cfg.gapSelect = ''complete'' needs ds.%s.F (cfg.mechGap.sectors); ', ...
+             'solveBands returned none. Check P.solveasym / P.TwoSymPlanes.'], sectors{k});
+    end
+    Fsec{k} = ds.(sectors{k}).F;
+end
+if all(cellfun(@isempty, Fsec))         % 'stub' backend
+    status = 'no_gap';  gapSize = 0;  midGap = cfg.targetFreq;  gapRat = 0;
+    info = struct('fCeil', NaN, 'truncated', false, 'clipped', false, ...
+        'fLo', NaN, 'fHi', NaN);
+    return;
+end
+G = completeGap(Fsec, cfg.mechGap);
+midGap = G.midGap;  gapSize = G.gapSize;  gapRat = G.gapRat;  status = G.status;
+if strcmp(status, 'no_gap')
+    midGap = cfg.targetFreq;            % as pickGap
+end
+info = struct('fCeil', G.fCeil, 'truncated', G.truncated, 'clipped', G.clipped, ...
+    'fLo', G.fLo, 'fHi', G.fHi);
 end
 
 %% ========================================================================
