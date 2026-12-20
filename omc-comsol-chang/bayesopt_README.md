@@ -2,7 +2,7 @@
 
 Bayesian optimization of the boomerang unit cell for a complete **mechanical** bandgap centred on a target frequency.
 
-> **Scope.** This file documents two scripts. Everything above [Sibling script: `bayesopt_cross.m`](#sibling-script-bayesopt_crossm) describes `bayesopt_boomerang.m`; that section covers the cross-cell optimizer, which reuses the same machinery against a different geometry and is written as a delta against this one.
+> **Scope.** This file documents three scripts. Everything above [Sibling script: `bayesopt_cross.m`](#sibling-script-bayesopt_crossm) describes `bayesopt_boomerang.m`; that section covers the cross-cell optimizer, which reuses the same machinery against a different geometry and is written as a delta against this one. [Hole cell: `bayesopt_hole.m`](#hole-cell-bayesopt_holem-x-point-optical-gap--combined-score) covers the hole-cell optimizer, which runs on the shared driver `bayesoptUnitCell.m` and adds an optical gap at X to the mechanical one.
 
 Searches **three** geometry parameters — lattice constant `a`, hole arm length `r`, hole arm width `w` — using MATLAB's `bayesopt`, where each objective evaluation is a full COMSOL eigenfrequency band structure solve. Slab thickness `th` is **fixed** at `cfg.th`, and an optional **filling-factor constraint** restricts the search to designs whose air/dielectric area ratio sits in a band around `cfg.fillingFactor`.
 
@@ -49,6 +49,18 @@ Searches **three** geometry parameters — lattice constant `a`, hole arm length
   - [Configuration reference](#configuration-reference-cross)
   - [Outputs](#outputs-cross)
   - [Known hazards](#known-hazards)
+- [Hole cell: `bayesopt_hole.m` (X-point optical gap + combined score)](#hole-cell-bayesopt_holem-x-point-optical-gap--combined-score)
+  - [What it does per evaluation](#what-it-does-per-evaluation)
+  - [Relation to `run_opt_comsol.py`](#relation-to-run_opt_comsolpy)
+  - [Optical model: `solveOpticalX_hole`](#optical-model-solveopticalx_holep-opt)
+  - [Optical gap at X: `opticalGapAtX`](#optical-gap-at-x-opticalgapatxfreqs-a-opt)
+  - [Mechanical gap: `breathingGap` and `P.exportFy`](#mechanical-gap-breathinggapf-fy-opt-and-pexportfy)
+  - [The combined score: `omcScoreGP`](#the-combined-score-omcscoregp)
+  - [Failed and unfabricable evaluations](#failed-and-unfabricable-evaluations-cfgfailmode)
+  - [Search space and configuration](#search-space-and-configuration-bayesopt_holem)
+  - [Outputs](#outputs-hole-xpoint-mode)
+  - [First real run](#first-real-run-hole)
+  - [Known differences from Python](#known-differences-from-python)
 - [Related files](#related-files)
 
 ---
@@ -997,6 +1009,164 @@ Rules 4-5 constrain the radii as though both selections always hit; they do not 
 
 ---
 
+## Hole cell: `bayesopt_hole.m` (X-point optical gap + combined score)
+
+Bayesian optimization of the elliptical-**hole** unit cell for an optical gap at telecom **and** a mechanical breathing gap at the same time, following the scheme of `python-scripts/scripts/run_opt_comsol.py`. Unlike the two scripts above, this one does not carry its own loop: `bayesopt_hole.m` is a configuration file around the shared driver `bayesoptUnitCell.m`, and everything hole-specific lives in `unitCellAdapter_hole.m` (`bayesopt_rib.m` uses the same driver with the rib adapter).
+
+> **Status: COMSOL parts never executed.** On 2026-12-19, 38 MATLAB-only checks passed (no COMSOL): `checkcode` (no new messages), the gap extraction and the breathing-gap rule on hand-made frequency lists, the score against an independently typed Python formula on 2000 random cells and on the best Python v4 cell, the no-gap ranking, the three `failMode`s through the loop, surrogate and stub runs, and an old-versus-new regression (`opticalMode = 'off'` and the rib adapter give identical traces and logs). The COMSOL model in `solveOpticalX_hole.m` (`buildAndSolve`, `:152`) and the `P.exportFy` block of `runBands.m` (`:731-760`) have **not** run yet. Work through [First real run](#first-real-run-hole) before trusting a study.
+
+### What it does per evaluation
+
+With `cfg.opticalMode = 'xpoint'` (set by `bayesopt_hole.m`):
+
+1. **Optical, first** (seconds): one eigenvalue solve at kx = π/a (`solveOpticalX_hole`), then the gap between the two lowest guided modes (`opticalGapAtX`). A failed optical solve skips the mechanical solve.
+2. **Mechanical** (minutes): the existing y-even band structure Γ-X (`solveBands`, sector `cfg.gapField = 'sym'`), with `P.exportFy = 1` so `runBands` also returns the y-displacement fraction `fy` of every mode; the gap is chosen by `breathingGap` (`cfg.gapSelect = 'breathing'`).
+3. **Score**: `fitness = omcScoreGP(G_o, f_o_c, G_m, f_m_c, a, cfg.score)`; bayesopt minimizes `-fitness`.
+
+The defaults in the driver and adapter are unchanged (`opticalMode = 'off'`, `gapSelect = 'bestScore'`, `failMode = 'zero'`), so other callers keep the mechanical-only study with `fitness = gapSize[GHz]·exp(-((targetFreq - midGap)/sigma)²)`. Only `bayesopt_hole.m` switches the new mode on.
+
+> **Units.** MATLAB `hx`, `hy` are **full** hole diameters (`buildHoleUnitCell.m`); the Python `hx`, `hy` are **semi-axes**. `hx_MATLAB = 2·hx_Python`: the best Python v4 cell (semi-axes 201 / 263 nm) is `hx = 402`, `hy = 526` nm here.
+
+### Relation to `run_opt_comsol.py`
+
+In the Python pipeline the X-point-only optical gap exists **only** in the Tidy3D path (`optical: tidy3d`, `tidy3d.k_mode: x_only`; `src/optical_tidy3d.py` `score_resonances`). Its COMSOL optical path sweeps 7 k-points with k·a/π in [0.5, 1] and keeps the minimum gap width over k (`src/comsol_optics.py`). The MATLAB port combines the two: a **COMSOL** solve built like the Python template `comsol/omc_unitcell.mph`, at **X only**, with the gap taken by the Tidy3D `x_only` rule. It is about 7× cheaper than the sweep; bands that enter the gap away from X are not seen.
+
+### Optical model: `solveOpticalX_hole(P, opt)`
+
+MATLAB frame: beam along x, width y, thickness z. A **quarter cell**, rect cross-section only, built by its own builder (not `buildHoleUnitCell`, whose air region and all-domain material assignment serve the mechanical scripts):
+
+| | |
+|---|---|
+| diamond | x ∈ [-a/2, a/2], y ∈ [0, bw/2], z ∈ [0, th/2], minus the elliptic hole (semi-axes hx/2, hy/2) |
+| air | y ∈ [0, `airYFactor`·bw] (1.5), z ∈ [0, `airZFactor`·th] (2.5) |
+| x = ±a/2 | Floquet periodic, k = (π/a, 0, 0) |
+| y = 0 | **PEC**: E_y even in y (the Python "opt TE" study) |
+| z = 0 | **PMC**: in-plane E even in z, the TE-like family (replaces Python's full-thickness parity filter) |
+| outer air faces | Scattering boundary, no PML |
+| materials | diamond n = `nDiamond` = 2.386 on the beam domain only; air n = 1, σ = 0 |
+| mesh | the Python template sizes: beam hmax 129.2 nm, hmin 3.875 nm; air hmax 310 nm; identical mesh on the two periodic faces (`copyMesh`) |
+| eigen solve | shift = min(c/`lambdaTarget`, `shiftFrac`·c/(2a)) = min(193.41 THz, 0.92·c/(2a)); `neigs` = 6; the real part of each eigenfrequency is used |
+
+`P` needs `a`, `hx`, `hy`, `beam_width`, `th` in metres; `P.d_in`, `P.d_out`, `P.xsect` are not used (vertical walls; the adapter refuses `xpoint` unless `cfg.xsect = 'rect'` and `d_in = d_out = 0`). All options are in `solveOpticalX_hole('defaults')`, copied to `cfg.optX`. The model gets a unique tag and is removed on exit. A COMSOL error returns `status = 'failed'` with `O.message` (or rethrows with `opt.rethrow = true`); `opt.saveMPH` writes the solved model for inspection.
+
+Output `O`: everything from `opticalGapAtX` (below) plus `freqsComplex`, `shift`, `ndofs`, `tSolve`.
+
+### Optical gap at X: `opticalGapAtX(freqs, a, opt)`
+
+The Tidy3D `x_only` rule (`python-scripts/src/optical_tidy3d.py:367-373, :434-447`):
+
+1. take the real parts, keep f > `minFreq` = 10 THz (scattering-boundary pseudo-modes sit near 0), sort;
+2. keep the **guided** modes, f < f_LL = c/(2a), strictly (`llTol` = 0; the repo's `maskBelowLightLine` defaults to 1e-3 and is not used);
+3. fewer than two guided modes: **no gap**, `G_o = 0`, `f_o_c = c/lambdaTarget` (c/1550 nm), edges NaN, `status = 'no_gap'`;
+4. otherwise `f_lo`, `f_hi` are the two **lowest** guided modes, `f_o_c = (f_lo + f_hi)/2`, `G_o = (f_hi - f_lo)/f_o_c`. No window is applied to the centre.
+
+It does no parity filtering: the input must already be one family (the z = 0 PMC model guarantees that). Both edges are below the light line, so a real gap never pays the light-cone penalty.
+
+### Mechanical gap: `breathingGap(F, fy, opt)` and `P.exportFy`
+
+The Python `breathing_gap` rule (`run_opt_comsol.py:231-261`, `src/bandgap.py` `all_gaps`):
+
+- sort the frequencies of every k-point (`fy` is carried along);
+- a gap lies between sorted columns i and i+1 when max_k F(:,i) < min_k F(:,i+1);
+- its centre must lie in `fWindow` = [2.5, 20] GHz;
+- candidates are ranked by ratio (width/centre), largest first;
+- the first with max(mean fy(:,i), mean fy(:,i+1)) ≥ `fyThresh` = 0.5 wins; one breathing edge band is enough.
+
+Output: `midGap`, `gapSize` (Hz), `gapRat`, `lowerBand`, `fyEdge`, a `candidates` table and `status`. It works on `F` directly, so the touching-bands quirk of `findGaps` does not apply. Options: `cfg.mechGap` (`breathingGap('defaults')`).
+
+`fy` = Σ|v|² / Σ(|u|²+|v|²+|w|²) over the mesh nodes of each mode, v = displacement along the width y (node sums, as Python's `_fy_from_nodes`). `runBands` computes it only when `P.exportFy` is set (`runBands.m:731-760`); the adapter sets it whenever `cfg.gapSelect = 'breathing'` (`unitCellAdapter_hole.m:236`). Every other caller is unaffected. A `runBands:fyOrderMismatch` warning means `ds.fy` does not line up with the columns of `ds.F`.
+
+### The combined score: `omcScoreGP`
+
+Same terms and constants as Python's `score_result` (`run_opt_comsol.py:288-370`, `require_opt` and `require_mech` true). HIGHER is better.
+
+```
+df_m   = G_m · f_m_c  in GHz                         (0 if not finite or f_m_c ≤ 0)
+base   = G_o + df_m
+pen_g  = lambdaOpt·max(0, gMinOpt − G_o)² + max(0, gMinMechGHz − df_m)²/gMinMechGHz
+pen_of = lambdaOptF · r/(1 + r),   r = (|f_o_c − optTarget| / optTol)^optPower
+pen_lc = lambdaLightcone · max(0, (f_o_c − c/(2a)) / (c/(2a)))²
+pen_mf = lambdaMechF · ((mechFmin − f_m_c)/mechFmin)²   if f_m_c < mechFmin
+         lambdaMechF · ((f_m_c − mechFmax)/mechFmax)²   if f_m_c > mechFmax   (only if G_m > 0)
+
+score  = max(floor, base − pen_g − soft(pen_of) − soft(pen_lc) − soft(pen_mf)),
+soft(p) = C·log1p(p/C),  C = penaltyScale
+```
+
+| `cfg.score` field | default | Python source |
+|---|---|---|
+| `gMinOpt` | 0.1 | `g_min_opt` (config) |
+| `lambdaOpt` | 20 | `LAMBDA_OPT` |
+| `gMinMechGHz` | 1.6 | `g_min_mech_GHz` (20 % of 8 GHz) |
+| `optTarget` | c/1550 nm = 193.414 THz | `OPT_F_TARGET` |
+| `optTol` | 2 THz | `optical_freq_tol_THz` |
+| `optPower` | 8 | `OPT_F_POWER` |
+| `lambdaOptF`, `lambdaLightcone`, `lambdaMechF` | 2000 each | |
+| `mechFmin`, `mechFmax` | 5 GHz, 10 GHz | mechanical window |
+| `penaltyScale` | 1 | not in Python (`Inf` = raw penalties) |
+| `floor` | −20 | Python: −9000 |
+| `noGapMode` | `'worstDetuned'` | not in Python (`'python'` = Python's rule) |
+
+**Why the softening.** The 2000-high penalties were sized for Optuna's rank-based TPE. A Gaussian process models the values, so a few points at −2000 would set the kernel amplitude and flatten the O(1) structure near the optimum. `soft()` is the identity to first order (small penalties unchanged), strictly increasing (the ranking by each penalty is kept), compresses 2000 to 7.6 for C = 1, and keeps a slope where a hard cap would leave a plateau. `pen_g` (at most 1.8) is not transformed. Detuning penalty, raw → soft: 0.5 THz 0.03 → 0.03; 1 THz 7.8 → 2.2; 2 THz 1000 → 6.9; 5 THz 2000 → 7.6.
+
+**No optical gap.** Python sets `f_o_c = optTarget` when there is no gap, so a no-gap cell pays only `lambdaOpt·gMinOpt² = 0.2` and outranks any real gap detuned by more than about 1 THz; a surrogate dry run converged on a no-gap cell for that reason. With `noGapMode = 'worstDetuned'` (default) a no-gap cell pays the full detuning penalty `soft(lambdaOptF)` (7.6) and no light-cone term, so a real gap, however far detuned, always scores above a no-gap cell with the same mechanics (no gaps at all: −1.8 − 7.6 = −9.40). `'python'` restores Python's rule (−1.8).
+
+`penaltyScale = Inf`, `floor = -9000` and `noGapMode = 'python'` reproduce the Python score exactly; the second output `T` holds every term and `T.pythonScore`, the unmodified Python score, which is also logged. Sanity check, best Python v4 cell (a = 640, bw = 880, hx = 402, hy = 526, th = 251 nm; G_o = 0.212 at 1547 nm, G_m = 0.299 at 5.45 GHz): 1.8385 here, 1.8334 in the Python record (the difference is the rounding of the wavelength input).
+
+### Failed and unfabricable evaluations: `cfg.failMode`
+
+| value | objective | use |
+|---|---|---|
+| `'zero'` | 0 | driver default, the old behaviour; only sensible when every real objective is ≤ 0 (`opticalMode = 'off'`). The driver warns if it is combined with `'xpoint'`. |
+| `'nan'` | NaN | set by `bayesopt_hole.m`. bayesopt records an error point (`ErrorTrace`), keeps it out of the objective model and learns to avoid the region; `seedFromState` drops non-finite objectives on resume. A licence hiccup is also learned as "avoid here". |
+| `'sentinel'` | −`cfg.failScore` | a fitness just below the worst real one; `[]` → `cfg.score.floor − 1` = −21 in `'xpoint'` mode |
+
+A non-finite score (e.g. NaN gap) is treated as a failure too.
+
+### Search space and configuration (`bayesopt_hole.m`)
+
+All five variables are searched (bounds in integer nm; `TODO(confirm)`): `a` 400-900, `bw` 500-900, `th` 100-400, `hx` 160-850, `hy` 200-750 (full diameters). The box is `python-scripts/configs/bounds.yaml` converted to diameters and trimmed where `holeFabOK` can never pass (a − hx ≥ 50 nm, bw − hy ≥ 148 nm). To hold one fixed: `cfg.vars.th.search = false; cfg.vars.th.fixed = 250e-9;`.
+
+| knob | value in `bayesopt_hole.m` | meaning |
+|---|---|---|
+| `cfg.xsect` | `'rect'` | required by the optical model |
+| `cfg.kpts`, `cfg.nbands` | 6, 8 | mechanical: 7 k-points Γ-X, 8 modes per k (Python `n_k`, `n_bands_mech`) |
+| `cfg.targetFreq` | 8e9 | mechanical eigenvalue **shift** only; not a score target in `xpoint` mode |
+| `cfg.opticalMode` | `'xpoint'` | `'off'` = mechanical-only study |
+| `cfg.optX.*` | see the optical model | `lambdaTarget`, `shiftFrac`, `neigs`, `nDiamond`, `minFreq`, `llTol`, air box and mesh |
+| `cfg.gapField`, `cfg.gapSelect` | `'sym'`, `'breathing'` | |
+| `cfg.mechGap.fyThresh`, `.fWindow` | 0.5, [2.5e9 20e9] | |
+| `cfg.score.*` | the table above | |
+| `cfg.failMode`, `cfg.failScore` | `'nan'`, `[]` | |
+| `cfg.maxEvaluations`, `cfg.numSeedPoints` | 100, 20 | Python `n_iter`, `n_init`. Time one evaluation first. |
+| `cfg.runTag` | `'bayesopt_hole_xpoint_run1'` | |
+
+### Outputs (hole, `xpoint` mode)
+
+The log gains nine columns after `status`: `G_o`, `f_o_lo_Hz`, `f_o_hi_Hz`, `f_o_c_Hz`, `lambda_c_nm`, `nGuided`, `f_LL_Hz`, `optStatus` (`ok` | `no_gap` | `failed` | `not_run`), `pythonScore`. In `'off'` mode the log is byte-identical to before. A real run also saves the optical result `O` to `<eval folder>/opticalX.mat`, next to the band data. The console line of each evaluation shows `G_o`, its wavelength, the guided count, the mechanical gap and the score.
+
+**Dry run.** With `cfg.solverBackend = 'surrogate'`, `holeSurrogateOptical` (`unitCellAdapter_hole.m:253`) returns a fake list of eigenfrequencies at X (a 1/(2a·n_eff) Bragg frequency split by a gap that grows with the hole area, plus a near-zero pseudo-mode and two higher modes, scaled so the best v4 cell gives G_o = 0.21 near 1547 nm). It goes through the **real** `opticalGapAtX` and `omcScoreGP`; `synthBands` adds a synthetic `fy`. NOT physics: loop debugging only. Results are labelled `[SYNTHETIC]`, and the provenance guard refuses synthetic optical data in a real run. The `'stub'` backend works too (no gaps anywhere).
+
+<a id="first-real-run-hole"></a>
+### First real run
+
+1. **One optical solve** on the best Python v4 cell:
+   `O = solveOpticalX_hole(struct('a',640e-9,'hx',402e-9,'hy',526e-9,'beam_width',880e-9,'th',251e-9), struct('rethrow',true,'saveMPH','C:\...\optx.mph'))`.
+   Expect a few seconds (the Python template took about 2 s), `nGuided = 2`, `G_o ≈ 0.21`, `c/O.f_o_c ≈ 1547 nm`. The Python record is a Tidy3D result, so allow a few percent.
+2. **Open the saved `.mph`**: two domains with diamond on the beam only; PEC on y = 0, PMC on z = 0; Scattering on exactly the two outer air faces; matching mesh on x = ±a/2.
+3. **Mode-count sanity**: `O.freqs` should show at most a few modes below 10 THz and no near-duplicate guided modes. Four or more guided modes, or modes only above the light line, point to the wrong parity or shift.
+4. **One mechanical solve** with `P.exportFy = 1` and `xsect = 'rect'`: no `runBands:fyOrderMismatch` warning; `ds.sym.fy` in [0, 1] with the breathing band above 0.5; `breathingGap(ds.sym.F, ds.sym.fy)` near G_m = 0.299 at 5.45 GHz (MATLAB uses C44 = 578 GPa and ρ = 3500 kg/m³, Python 577 and 3515: expect about 0.2 %).
+5. **Time one full evaluation**, then set `cfg.maxEvaluations`.
+
+### Known differences from Python
+
+- The light-cone quirk on no-gap cells is gone in `'worstDetuned'` mode (Python charges it when a > 775 nm, because `f_o_c` is fixed at 193.4 THz).
+- `'nan'` failures instead of Python's −9500 / −10000 sentinels (those suit TPE, not a GP).
+- The mechanical sweep uses MATLAB's `meshSize`/`autoMeshSize` rather than the template's absolute mesh sizes, and the mechanical set is the 8 modes nearest the 8 GHz shift, as in `runBands`.
+- MATLAB keeps its own fabrication rule `holeFabOK`. Python's feasibility check mixes semi-axes into full-width formulas.
+
+---
+
 ## Related files
 
 | file | relationship |
@@ -1025,3 +1195,17 @@ Rules 4-5 constrain the radii as though both selections always hit; they do not 
 | `surrogateCrossBands.m` | Analytic fake bands for the cross cell; passes through the real `findGaps` |
 | `buildCrossUnitCell.m` | The geometry builder for `celltype = 'cross'`; authoritative on what `a`, `h`, `w`, `th`, `r1`, `r2` mean |
 | `test_CrossUnitCell.m` | Single-point solve. Note its parameter comments describe a different cell -- trust `buildCrossUnitCell.m` |
+
+### Hole-cell files
+
+| file | relationship |
+|---|---|
+| `bayesopt_hole.m` | The hole-cell optimizer documented above: configuration only; X-point mode on |
+| `bayesoptUnitCell.m` | The shared driver (hole and rib): `opticalMode`, `failMode`, `gapSelect = 'breathing'`, the optical log columns |
+| `unitCellAdapter_hole.m` | Hole-specific parts: geometry/fab rules, `cfg` defaults (`optX`, `score`, `mechGap`), `P.exportFy`, the optical surrogate |
+| `solveOpticalX_hole.m` | The COMSOL optical solve at X (quarter cell, PEC y = 0, PMC z = 0) |
+| `opticalGapAtX.m` | Optical gap from the eigenfrequencies at X (Tidy3D `x_only` rule) |
+| `breathingGap.m` | Mechanical gap selection (Python `breathing_gap` rule) |
+| `omcScoreGP.m` | The combined score: Python `score_result` with GP-friendly penalties and the no-gap rule |
+| `runBands.m` | Mechanical band structure; returns `ds.fy` when `P.exportFy` is set |
+| `python-scripts/scripts/run_opt_comsol.py` | The Python scheme this follows (score, breathing gap; X-only gap via Tidy3D `x_only`) |

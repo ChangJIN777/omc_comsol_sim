@@ -8,6 +8,11 @@ function A = unitCellAdapter_hole()
 %   thickness th, period a, one elliptic hole with DIAMETERS hx (along the
 %   beam) and hy (across it). P defaults follow optimize_hole_unitCell.m:59-98.
 %
+%   cfg.opticalMode = 'xpoint' (bayesoptUnitCell) adds the optical gap at X:
+%   A.solveOptical runs solveOpticalX_hole with cfg.optX, A.surrogateOptical
+%   is its dry-run stand-in. It needs cfg.xsect = 'rect'. cfg.score and
+%   cfg.mechGap hold the constants of omcScoreGP and breathingGap.
+%
 %   See also BAYESOPTUNITCELL, BAYESOPT_HOLE, OPTIMIZE_HOLE_UNITCELL.
 A.name     = 'hole';
 A.varNames = {'a', 'hx', 'hy', 'bw', 'th'};
@@ -24,6 +29,8 @@ A.fabOK       = @holeFabOKD;
 A.fabOKmetres = @holeFabOK;
 A.buildP      = @holeBuildP;
 A.surrogate   = @holeSurrogate;
+A.solveOptical     = @(P, cfg) solveOpticalX_hole(P, cfg.optX);
+A.surrogateOptical = @holeSurrogateOptical;
 end
 
 %% ========================================================================
@@ -77,6 +84,14 @@ cfg.nbands   = 5;
 cfg.meshSize = 3;
 cfg.max_dof  = 3e6;
 
+% Optical gap at X + combined score (python-scripts/scripts/run_opt_comsol.py).
+% Off by default; bayesopt_hole.m turns it on. The constants are the Python
+% ones; each default and its source is listed in the three functions.
+cfg.opticalMode = 'off';                            % 'off' | 'xpoint'
+cfg.optX    = solveOpticalX_hole('defaults');       % optical model + gap rule
+cfg.score   = omcScoreGP('defaults');               % score terms and targets
+cfg.mechGap = breathingGap('defaults');             % for cfg.gapSelect = 'breathing'
+
 cfg.runTag = 'bayesopt_hole_run1';
 end
 
@@ -91,6 +106,16 @@ if cfg.fixArea
     if isempty(cfg.A0)
         cfg.A0 = v.hx.fixed * v.hy.fixed;
     end
+end
+if strcmp(cfg.opticalMode, 'xpoint') && ~strcmp(cfg.xsect, 'rect')
+    error('unitCellAdapter_hole:xpointNeedsRect', ...
+        ['cfg.opticalMode = ''xpoint'' models a rect cross-section with a z = 0 ', ...
+         'symmetry plane (solveOpticalX_hole); set cfg.xsect = ''rect'' (got ''%s'').'], ...
+        cfg.xsect);
+end
+if strcmp(cfg.opticalMode, 'xpoint') && (cfg.d_in ~= 0 || cfg.d_out ~= 0)
+    error('unitCellAdapter_hole:xpointNeedsVerticalWalls', ...
+        'cfg.opticalMode = ''xpoint'' needs cfg.d_in = cfg.d_out = 0.');
 end
 if ~isempty(cfg.aspectRange) && ...
         (numel(cfg.aspectRange) ~= 2 || cfg.aspectRange(1) >= cfg.aspectRange(2))
@@ -207,6 +232,8 @@ P.fixed_bc = 0;
 P.anisoMat = 1;
 P.rxtal    = cfg.rxtal;
 P.max_dof  = cfg.max_dof;
+% y-displacement fraction of every mode (runBands -> ds.fy), for breathingGap
+P.exportFy = strcmp(cfg.gapSelect, 'breathing');
 end
 
 %% ========================================================================
@@ -220,4 +247,23 @@ u = P.hx / P.a;
 v = P.hy / P.beam_width;
 fCentre = cfg.targetFreq*(618e-9/P.a)*(1 + 0.4*(u - 0.45))*(1 - 0.3*(v - 0.70));
 gapFrac = 0.30*exp(-((u - 0.45)/0.15)^2)*exp(-((v - 0.70)/0.15)^2) - 0.03;
+end
+
+%% ========================================================================
+function f = holeSurrogateOptical(P, cfg)
+%HOLESURROGATEOPTICAL  NOT PHYSICS. Stand-in for the eigenfrequencies at X
+%   (Hz) that solveOpticalX_hole would return, so the dry run exercises
+%   opticalGapAtX and omcScoreGP. A 1/(2*a*nEff) Bragg frequency with an
+%   effective index that grows with the diamond fill, the thickness and the
+%   width, split by a gap that grows with the hole area; plus one near-zero
+%   pseudo-mode and two higher modes. Scaled so a = 640, bw = 880, th = 251,
+%   hx = 402, hy = 526 nm gives G_o = 0.21 near 1547 nm.
+c0   = 299792458;
+fill = 1 - pi*P.hx*P.hy/(4*P.a*P.beam_width);          % diamond area fraction
+nEff = 1 + (cfg.optX.nDiamond - 1)*0.2136*fill ...
+         *sqrt(P.th/251e-9)*(P.beam_width/880e-9)^0.3;
+fMid = c0/(2*P.a*nEff);
+gap  = 0.72*(1 - fill);
+f    = [3e12, fMid*(1 - gap/2), fMid*(1 + gap/2), 1.25*fMid*(1 + gap/2), ...
+        1.45*fMid*(1 + gap/2)];
 end

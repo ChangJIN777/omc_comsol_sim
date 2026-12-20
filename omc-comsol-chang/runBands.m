@@ -16,6 +16,10 @@ function ds = runBands(P)
 %                      behaviour this function had before either field existed.
 %                      Both are only read when P.fixed_bc is nonzero. See the
 %                      boundary conditions section below.
+%     P.exportFy       nonzero -> also return ds.fy [nk x nbands], laid out as
+%                      ds.F: the fraction sum|v|^2/sum(|u|^2+|v|^2+|w|^2) over
+%                      the mesh nodes of each mode (v = displacement along y).
+%                      Used by breathingGap. Default off.
 % import COMSOL class
 import com.comsol.model.*
 import com.comsol.model.util.*
@@ -723,6 +727,37 @@ end
 % ds.F(end+1,1:nbands) = ds.F(1,1:nbands);
 % ds.kx_norm(end+1) = ds.kx_norm(1);
 % ds.k_norm = ds.kx_norm;     % for 1D band structures
+
+%% optional: y-displacement fraction of every mode (opt-in)
+% Off unless P.exportFy is set, so every existing caller is unaffected. Node
+% sums, as python-scripts/scripts/run_opt_comsol.py (_fy_from_nodes). Uses the
+% dependent variables u, v, w, and the same (outersolnum, solnum) -> ds.F
+% mapping as exportBandModes.
+if isfield(P,'exportFy') && ~isempty(P.exportFy) && any(P.exportFy)
+    ds.fy = nan(kpts+1, nbands);
+    fyChk = nan(1, kpts+1);
+    for ki = 0:kpts
+        dat = mpheval(model, {'u','v','w'}, 'dataset', 'pdset', 'edim', 3, ...
+            'outersolnum', ki+1, 'solnum', 1:nbands, 'complexout', 'on');
+        uu = dat.d1;  vv = dat.d2;  ww = dat.d3;
+        if size(uu,1) ~= nbands && size(uu,2) == nbands   % modes along rows
+            uu = uu.';  vv = vv.';  ww = ww.';
+        end
+        v2 = sum(abs(vv).^2, 2);
+        ds.fy(ki+1,:) = (v2 ./ (sum(abs(uu).^2, 2) + v2 + sum(abs(ww).^2, 2))).';
+        try
+            fq = mphglobal(model, 'freq', 'dataset', 'pdset', ...
+                'outersolnum', ki+1, 'solnum', 1:nbands);
+            fyChk(ki+1) = max(abs(abs(fq(:)') - ds.F(ki+1,:))./max(ds.F(ki+1,:), 1));
+        catch
+        end
+    end
+    if any(fyChk > 1e-6)
+        warning('runBands:fyOrderMismatch', ...
+            ['ds.fy does not line up with the columns of ds.F (max relative ' ...
+             'frequency mismatch %.2g).'], max(fyChk));
+    end
+end
 
 %% optional: sample the mode shapes for band tracking (opt-in)
 % Off unless P.exportModes is set, so every existing caller is unaffected.
