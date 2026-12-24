@@ -253,6 +253,8 @@ function (`min`-based, weights from `targets.yaml`, no light-cone term).
 | `n_bands_mech` | `8` | Mechanical bands per k-point. |
 | `n_bands_opt` | `6` | Optical bands per k-point (COMSOL optics). |
 | `xsect` | *(unset = wedge)* | `rect` (omc_unitcell.mph, thickness-even optical modes) or `wedge` (omc_unitcell_iso.mph, all modes, plus the blind-hole feasibility rule when given explicitly). |
+| `elastic` | `cubic` | Elasticity of the mechanical sweep. `cubic`: the tensor C11/C12/C44 + density of `configs/materials.yaml`, written into the loaded template before every candidate (`comsol_client.set_elasticity`); the template's isotropic material is overridden. `iso`: the template's own E = 1050 GPa, nu = 0.1 (the physics and record ids of every run before 2026-12-18). Same key, rules and id tag as `run_one.py` / `run_loop.py`. |
+| `rxtal_deg` | `0` | Crystal rotation about the thickness axis x for `elastic: cubic`: `0` = beam (z) along <100>, `45` = <110>. Other angles, and 45 with `iso`, are refused before COMSOL starts. |
 | `optical` | `comsol` | Optics engine: `comsol` or `tidy3d`. |
 | `tidy3d` | *(section)* | Tidy3D options, read only when `optical: tidy3d`. |
 | `study_mech` | `mech sym` | COMSOL study for the mechanical sweep. |
@@ -325,7 +327,20 @@ python scripts/replot.py           # defaults to the _iso files
 
 - **`characterize_best.py`** — launched automatically at end of run (unless
   `skip_characterization`) in a fresh subprocess for a clean COMSOL state;
-  produces the best-geometry figure, cache, and mode exports.
+  produces the best-geometry figure, cache, and mode exports. The loop passes
+  its `--elastic` / `--rxtal-deg`, so the best record OF THAT elastic model is
+  characterized, and its mechanics are re-solved with that model.
+
+**Elasticity and old results.** Records carry `elastic_model` and
+`rxtal_deg`; records without them were solved with the isotropic template.
+A cubic record's id includes the elastic tag (`objective.hole_elastic_tag`,
+the same string as the `cand_*` ids of `run_one.py`), an `iso` record keeps
+the old id. Only prior records of the run's elastic model seed TPE (the
+count of the others is printed), and the "overall best" and the
+characterization use them only, so an existing `out_json` can be resumed
+with `elastic: cubic`: its isotropic records stay in the file but do not
+steer the search. Tidy3D results folders are keyed by the optics-only id,
+so a cubic run reuses the optics already downloaded for the same cell.
 - **`watch_progress.py`** — standalone polling dashboard over the results JSON.
 - **`replot.py`** — regenerates the progress figure from the JSON.
 - **`plot_tidy3d_bands.py`** — band plot of a Tidy3D cell from its folder.

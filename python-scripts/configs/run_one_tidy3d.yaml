@@ -25,6 +25,18 @@ mech: comsol     # comsol | surrogate_stub (mechanics is never Tidy3D)
 #          optical: comsol | tidy3d only.
 xsect: rect
 
+# Hole cell, COMSOL mechanics only (optional; absent = these defaults).
+#   elastic    cubic  the cubic diamond tensor C11/C12/C44 + density of
+#                     configs/materials.yaml, written into the template at
+#                     run time (as the rib2 cell; the template's own isotropic
+#                     E/nu is overridden). Records get their own id.
+#              iso    the template's isotropic E = 1050 GPa, nu = 0.1: the
+#                     behaviour (and record ids) before the cubic tensor.
+#   rxtal_deg  crystal rotation about the thickness axis x: 0 = beam (z) and
+#              width (y) along <100>; 45 = along <110>. cubic only.
+elastic: cubic
+rxtal_deg: 0
+
 # ---- Tidy3D engine (src/optical_tidy3d.py, diamond_bandStructure_sim.py) -----
 # Tidy3D runs on the Flexcompute CLOUD and CHARGES FlexCredits. Nothing is
 # uploaded while allow_cloud is false. To spend credits you must set BOTH

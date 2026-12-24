@@ -50,9 +50,30 @@ def main():
     # budget of this whole loop (src/optical_tidy3d.py).
     tidy3d_options = cfg.get("tidy3d") if optical == "tidy3d" else None
     xsect = cfg.get("xsect")     # rect (default) | wedge, see run_one.py
+    # hole cell only: cubic (default) | iso, and 0 | 45, see run_one.py
+    elastic = cfg.get("elastic")
+    rxtal_deg = cfg.get("rxtal_deg")
+    want_etag = None
+    if celltype == "hole":           # a bad value fails here, before any solve
+        from objective import (resolve_hole_elastic, hole_elastic_model,
+                               hole_elastic_tag)
+        want_etag = hole_elastic_tag(hole_elastic_model(
+            *resolve_hole_elastic(elastic, rxtal_deg)))
     db = db_path(celltype)       # rib results have their own sqlite file
 
     data = load_completed_results(db)
+    if celltype == "hole" and mech == "comsol":
+        # COMSOL-mechanics records of another elastic model (cubic vs the
+        # isotropic template; records without elastic_model are isotropic)
+        # do not seed this run: their mechanical gaps are not comparable.
+        # Records of other mechanical backends are kept, as before.
+        from objective import record_elastic_tag
+        n0 = len(data)
+        data = [r for r in data if r.get("mech_backend") != "comsol"
+                or record_elastic_tag(r) == want_etag]
+        if len(data) != n0:
+            print(f"{n0 - len(data)} prior COMSOL result(s) of another "
+                  "elastic model not used")
     opt = initialize_optimizer(data, backend=backend, n_init=n_init,
                                n_dim=n_dim(celltype))
     print(f"resuming with {len(data)} prior results; backend={type(opt).__name__}")
@@ -71,7 +92,8 @@ def main():
         rec = evaluate_candidate(u, optical_backend=optical,
                                  mech_backend=mech, celltype=celltype,
                                  rib_options=rib_options,
-                                 tidy3d_options=tidy3d_options, xsect=xsect)
+                                 tidy3d_options=tidy3d_options, xsect=xsect,
+                                 elastic=elastic, rxtal_deg=rxtal_deg)
         save_result(rec, db)
         if rec.get("optical_tidy3d_stop"):
             # Tidy3D did not run (cloud not allowed, dry run, credit budget

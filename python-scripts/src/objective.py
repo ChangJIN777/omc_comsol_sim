@@ -24,7 +24,8 @@ from typing import Optional
 import yaml
 
 from geometry import (u_to_geometry, check_feasibility, load_bounds,
-                      resolve_xsect, diamond_index, z_mirror_symmetric)
+                      resolve_xsect, diamond_index, z_mirror_symmetric,
+                      resolve_rxtal)
 from bandgap import gap_near_frequency
 
 _CFG = os.path.join(os.path.dirname(__file__), "..", "configs")
@@ -75,12 +76,118 @@ def physics_id_tag(optical_backend, xsect, z_family=None, tidy3d_tag=None):
     return tag
 
 
+# Elasticity of the hole cell's COMSOL mechanics (config key `elastic`).
+#   cubic  (default) the cubic diamond tensor C11/C12/C44 + density of
+#          configs/materials.yaml, written into the loaded hole template
+#          before every solve (comsol_client.set_cubic_elasticity), as the
+#          rib2 cell does; the crystal rotation `rxtal_deg` (0 = beam along
+#          <100>, 45 = <110>, about the thickness axis x) applies.
+#   iso    the isotropic material the hole templates are saved with
+#          (E = 1050 GPa, nu = 0.1, rho = 3515 kg/m^3): the behaviour before
+#          the cubic tensor was introduced. Ids are the old ones, so old
+#          records match it; rxtal_deg must be 0.
+HOLE_ELASTIC = ("cubic", "iso")
+DEFAULT_HOLE_ELASTIC = "cubic"
+HOLE_TEMPLATE_ISO = dict(E_GPa=1050.0, nu=0.1, density_kg_m3=3515.0)
+
+
+def resolve_hole_elastic(elastic=None, rxtal_deg=None):
+    """Validated (elastic, rxtal) of the hole cell; None means the defaults.
+
+    Raises ValueError for an unknown elastic model, a rotation that is not a
+    multiple of 45 deg (geometry.resolve_rxtal), or a rotation with "iso"
+    (an isotropic solid has no orientation).
+    """
+    elastic = DEFAULT_HOLE_ELASTIC if elastic is None else str(elastic)
+    if elastic not in HOLE_ELASTIC:
+        raise ValueError(f"elastic must be one of {list(HOLE_ELASTIC)}, "
+                         f"got {elastic!r}")
+    rxtal = resolve_rxtal(rxtal_deg)
+    if elastic == "iso" and rxtal != 0.0:
+        raise ValueError(f"rxtal_deg = {rxtal:g} needs elastic: cubic; the "
+                         "isotropic template material has no orientation")
+    return elastic, rxtal
+
+
+def hole_elastic_model(elastic="cubic", rxtal=0.0, constants=None) -> dict:
+    """The `elastic_model` entry of a hole record (what the solve used)."""
+    if elastic == "iso":
+        return dict(kind="iso", rxtal_deg=0.0, **HOLE_TEMPLATE_ISO,
+                    source="the hole template's own material (mat1 "
+                           "'Diamond (100)', saved isotropic; "
+                           "comsol_client.set_isotropic_elasticity)")
+    if constants is None:
+        from geometry import diamond_elastic
+        constants = diamond_elastic()
+    return dict(kind="cubic",
+                C11_GPa=float(constants["C11_GPa"]),
+                C12_GPa=float(constants["C12_GPa"]),
+                C44_GPa=float(constants["C44_GPa"]),
+                density_kg_m3=float(constants["density_kg_m3"]),
+                rxtal_deg=float(rxtal),
+                source="configs/materials.yaml, written into the loaded "
+                       "template at run time (comsol_client.set_cubic_elasticity)")
+
+
+def hole_elastic_tag(em):
+    """Part of the hole record id for its elastic model, or None.
+
+    None for "iso" (the ids of every record made before the cubic tensor,
+    which all solved the isotropic template), so iso and cubic records of the
+    same u never share an id and an old isotropic record is never returned
+    for a cubic request. The rotation is in the tag only when nonzero.
+    """
+    if em is None or em["kind"] == "iso":
+        return None
+    tag = (f"elastic=cubic:{em['C11_GPa']:g}/{em['C12_GPa']:g}/"
+           f"{em['C44_GPa']:g}/{em['density_kg_m3']:g}")
+    if em["rxtal_deg"]:
+        tag += f"|rxtal={em['rxtal_deg']:g}"
+    return tag
+
+
+def record_hole_elastic(rec, default=None):
+    """(elastic, rxtal) a saved hole record was solved with.
+
+    From its `elastic_model`; a record without one was solved before the
+    cubic tensor existed, i.e. with the isotropic template material, unless
+    the caller passes `default` = (elastic, rxtal_deg) from its own config
+    or CLI (validated by resolve_hole_elastic). Tools that re-solve a record
+    use this so the re-solve has the record's physics.
+    """
+    em = (rec or {}).get("elastic_model")
+    if em:
+        return resolve_hole_elastic(em.get("kind"), em.get("rxtal_deg") or 0.0)
+    if default is not None:
+        return resolve_hole_elastic(*default)
+    return "iso", 0.0
+
+
+def record_elastic_tag(rec):
+    """hole_elastic_tag of a saved record (None: isotropic, incl. every
+    record without `elastic_model`). Records whose tags differ were solved
+    with different elastic models and must not be mixed (warm starts,
+    dedup)."""
+    return hole_elastic_tag((rec or {}).get("elastic_model"))
+
+
 def evaluate_candidate(u, *, optical_backend="surrogate",
                        mech_backend="comsol", cache=None, bounds=None,
                        targets=None, on_stage=None, celltype="hole",
                        rib_options=None, tidy3d_options=None, xsect=None,
-                       verbose=True, bands_out=None):
+                       verbose=True, bands_out=None, elastic=None,
+                       rxtal_deg=None):
     """Evaluate one normalized design vector u. Returns a result record dict.
+
+    elastic / rxtal_deg: hole cell only (None = defaults "cubic" / 0; see
+    HOLE_ELASTIC). The elasticity of the COMSOL mechanics: "cubic" writes
+    the cubic tensor of configs/materials.yaml into the hole template before
+    every solve, rotated by rxtal_deg (0 = beam along <100>, 45 = <110>)
+    about the thickness axis; "iso" keeps the template's isotropic material.
+    Records carry `elastic_model` and `rxtal_deg` (None when no mechanics
+    is solved); a cubic record has its own id (hole_elastic_tag), an iso one
+    the id it always had. The rib cells take their rotation from rib_options
+    and are always cubic, so these must stay None for them.
 
     celltype="rib" evaluates the rib cell instead (objective_rib.py);
     rib_options is then a dict of its keyword options (mech_gap_mode, n_k,
@@ -138,6 +245,11 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
 
     bounds = bounds or load_bounds()
     targets = targets or _load("targets.yaml")
+    if celltype != "hole" and (elastic is not None or rxtal_deg is not None):
+        raise ValueError(
+            f"elastic / rxtal_deg are hole-cell options; celltype {celltype!r} "
+            "is always cubic and takes its rotation from its own section "
+            "(rib.rxtal_deg / rib2.rxtal_deg)")
     if celltype == "rib2":
         # elliptical edge-notch cell, mechanics only (objective_rib); it
         # refuses any optical backend but "none" itself.
@@ -164,6 +276,11 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
         raise ValueError(f"unknown celltype {celltype!r}")
     if rib_options:
         raise ValueError("rib_options given for celltype 'hole'")
+    # Elasticity of the COMSOL mechanics, validated before any solve. Only a
+    # COMSOL mechanical solve uses it (surrogate_stub: nothing recorded).
+    elastic, rxtal = resolve_hole_elastic(elastic, rxtal_deg)
+    elastic_model = (hole_elastic_model(elastic, rxtal)
+                     if mech_backend == "comsol" else None)
     # Thickness-parity family scored by COMSOL optics ("even" = TE-like for
     # a rectangular beam, None = all modes for the wedge).
     z_family = None
@@ -177,7 +294,15 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
         from optical_tidy3d import id_settings
         tidy3d_tag = id_settings(tidy3d_options, "hole", xsect=xsect)
     tag = physics_id_tag(optical_backend, xsect, z_family, tidy3d_tag)
-    cid = _hash_u(u, (optical_backend, mech_backend) + ((tag,) if tag else ()))
+    # optics_cid: the id without the elasticity (= the id of an iso record).
+    # It names the Tidy3D results folder, so a cubic run of a cell whose
+    # optics were already downloaded reuses them instead of paying again.
+    optics_cid = _hash_u(u, (optical_backend, mech_backend)
+                         + ((tag,) if tag else ()))
+    etag = hole_elastic_tag(elastic_model)
+    cid = (optics_cid if etag is None else
+           _hash_u(u, (optical_backend, mech_backend)
+                   + ((tag,) if tag else ()) + (etag,)))
 
     if cache is not None and cid in cache:
         return cache[cid]
@@ -204,6 +329,8 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
                optical_engine=optical_backend, xsect=xsect,
                optical_index=diamond_index(),
                optical_z_symmetry=z_mirror_symmetric(xsect),
+               elastic_model=elastic_model,
+               rxtal_deg=(rxtal if elastic_model is not None else None),
                status="pending", reasons=reasons)
 
     if not ok:
@@ -260,7 +387,7 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
         elif optical_backend == "tidy3d":
             # Feasibility (min feature) was enforced above, before this solver.
             from optical_tidy3d import run_optical_tidy3d
-            o = run_optical_tidy3d(g, celltype="hole", eval_id=cid,
+            o = run_optical_tidy3d(g, celltype="hole", eval_id=optics_cid,
                                    f_target=f_o_target, options=tidy3d_options,
                                    xsect=xsect, verbose=verbose,
                                    on_progress=lambda m: _stage(
@@ -297,8 +424,12 @@ def evaluate_candidate(u, *, optical_backend="surrogate",
             from comsol_client import template_path
             # same device as the optics: template by cross-section. Mechanics
             # is full thickness, all modes, whatever the cross-section.
+            # elastic is set explicitly either way ("cubic" writes the tensor
+            # of materials.yaml, "iso" restores the template's E / nu), since
+            # the loaded model is shared by every solve of this process.
             d = run_mechanical_comsol(
-                g, template=template_path("hole", xsect, must_exist=True))
+                g, template=template_path("hole", xsect, must_exist=True),
+                rxtal_deg=rxtal, elastic=elastic)
             gp = gap_near_frequency(d["freqs_hz"], f_m_target)
             G_m, f_m_c = gp.normalized_gap, gp.f_center
             _bands("mechanical", lambda: (d["k_frac"], d["freqs_hz"], d["a"],

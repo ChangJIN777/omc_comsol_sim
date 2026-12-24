@@ -115,8 +115,14 @@ def release_client() -> bool:
 #   omc_unitcell.mph      Block(t, w, a) minus the scaled hole cylinder: a
 #                         clean RECTANGULAR beam.
 #   omc_unitcell_iso.mph  the same plus Polygon 1 / Extrude 1, the triangular
-#                         WEDGE under the slab. ("iso" = isotropic elasticity;
-#                         omc_unitcell.mph is isotropic too.)
+#                         WEDGE under the slab. ("iso" = the isotropic
+#                         elasticity both hole templates are SAVED with,
+#                         E = 1050 GPa, nu = 0.1; the hole pipeline replaces
+#                         it with the cubic tensor at run time by default,
+#                         set_cubic_elasticity; `elastic: iso` keeps it.)
+#                         Frame of both: thickness x, width y, beam z
+#                         (Block size (t, w, a), Floquet k = (0, 0, kF)),
+#                         the frame of the rib templates.
 #   omc_unitcell_rib.mph        build_omc_unitcell_rib()        (rectangular)
 #   omc_unitcell_rib_wedge.mph  build_omc_unitcell_rib('wedge') (see BUILD)
 #   omc_unitcell_rib2.mph       comsol/omc_mechanical_livelink_rib2.m: the
@@ -283,9 +289,11 @@ def require_rib_air_disk(path: str) -> str:
     return path
 
 
-# Crystal rotation of the rib templates (rib.rxtal_deg; mechanics only). The
-# builder defines the global parameter `rxt` and the derived dCrot / gCrot;
-# templates built before it have the unrotated tensor and no rxt.
+# Crystal rotation (rib.rxtal_deg / rib2.rxtal_deg / the hole configs'
+# rxtal_deg; mechanics only). The rib builder defines the global parameter
+# `rxt` and the derived dCrot / gCrot; rib templates built before it have the
+# unrotated tensor and no rxt. Hole and rib2 templates get rxt at run time
+# from set_cubic_elasticity.
 RXTAL_PARAM = "rxt"
 _RXTAL_MARKER = "dCrot"
 
@@ -310,13 +318,15 @@ def require_rxtal_template(path: str, rxtal_deg=0.0) -> str:
 
 
 def set_crystal_rotation(model, rxtal_deg=0.0) -> float:
-    """Set the crystal rotation of a loaded rib template; returns it in deg.
+    """Set the crystal rotation of a loaded template; returns it in deg.
 
     The rotation is reduced by geometry.resolve_rxtal (0 or 45 only). A
     template with the global parameter `rxt` gets it set on every call (the
     model is a shared singleton, so a previous rotation must not stay). A
-    template without it (hole templates, rib templates built before rxt)
-    has the unrotated tensor: 0 is accepted, anything else raises.
+    template without it (hole and rib2 templates as saved, rib templates
+    built before rxt) has the unrotated tensor: 0 is accepted, anything
+    else raises. set_cubic_elasticity defines `rxt`, so call it first to
+    rotate a hole or rib2 template.
     """
     from geometry import resolve_rxtal
     r = resolve_rxtal(rxtal_deg)
@@ -374,16 +384,18 @@ def set_diamond_index(model, n=None) -> float:
     return n
 
 
-# Cubic (anisotropic) diamond elasticity set at run time (rib2 cell). The
-# rib2 template is saved with an isotropic diamond (E = 1050 GPa, nu = 0.1)
-# and .mph files are not committed, so the pipeline writes the cubic tensor
-# of configs/materials.yaml into the loaded model before every mechanical
-# solve, the same definition as comsol/build_omc_unitcell_rib.m: global
-# parameters C11, C12, C44 (and rxt, Cani, dCrot, gCrot for the crystal
-# rotation about the slab normal x), an "Anisotropic, Voigt notation" group
-# on the diamond material, and the linear elastic material lemm1 of the
-# Solid Mechanics interface switched to Anisotropic / Voigt / from material.
-# Frame of rib and rib2 alike: beam z, width y, thickness x.
+# Cubic (anisotropic) diamond elasticity set at run time (hole and rib2
+# cells). The hole templates (omc_unitcell.mph, omc_unitcell_iso.mph) and the
+# rib2 template are saved with an isotropic diamond (E = 1050 GPa, nu = 0.1,
+# material mat1 "Diamond (100)") and .mph files are not committed, so the
+# pipeline writes the cubic tensor of configs/materials.yaml into the loaded
+# model before every mechanical solve, the same definition as
+# comsol/build_omc_unitcell_rib.m: global parameters C11, C12, C44 (and rxt,
+# Cani, dCrot, gCrot for the crystal rotation about the slab normal x), an
+# "Anisotropic, Voigt notation" group on the diamond material, and the linear
+# elastic material lemm1 of the Solid Mechanics interface switched to
+# Anisotropic / Voigt / from material. Frame of hole, rib and rib2 alike:
+# beam z, width y, thickness x.
 CUBIC_DVO = ['C11',
              'C12', 'C11-dCrot',
              'C12', 'C12+dCrot', 'C11-dCrot',
@@ -453,6 +465,61 @@ def set_cubic_elasticity(model, constants=None) -> dict:
             f"({type(e).__name__}: {e}); refusing to solve with the template's "
             "own (isotropic) material") from e
     return c
+
+
+def set_isotropic_elasticity(model) -> None:
+    """Make lemm1 use the isotropic E / nu of the diamond material again.
+
+    The opposite of set_cubic_elasticity for a template saved isotropic (the
+    hole templates: group "Enu" of mat1, E = 1050 GPa, nu = 0.1): the loaded
+    model is a shared singleton, so after a cubic solve in this process an
+    `elastic: iso` solve must switch lemm1 back explicitly. The material
+    itself is not changed (its Enu group is never touched by
+    set_cubic_elasticity). Raises RuntimeError if the diamond material has no
+    "Enu" group (a template built cubic, e.g. the rib ones) or a step fails:
+    a cubic solve must never be recorded as isotropic.
+    """
+    try:
+        comp = model.java.component("comp1")
+        tags = [str(t) for t in comp.material().tags()]
+        diamond = [t for t in tags
+                   if str(comp.material(t).label()).lower().startswith("diamond")]
+        mat = comp.material(diamond[0] if diamond else "mat1")
+        groups = [str(t) for t in mat.propertyGroup().tags()]
+        if "Enu" not in groups:
+            raise RuntimeError("the diamond material has no isotropic "
+                               "(Young's modulus and Poisson's ratio) group")
+        lemm = comp.physics("solid").feature("lemm1")
+        lemm.set("SolidModel", "Isotropic")
+        lemm.set("IsotropicOption", "Enu")
+        lemm.set("E_mat", "from_mat")
+        lemm.set("nu_mat", "from_mat")
+    except Exception as e:
+        raise RuntimeError(
+            "could not set the isotropic diamond elasticity on the COMSOL "
+            f"template ({type(e).__name__}: {e}); refusing to solve") from e
+
+
+def set_elasticity(model, elastic="cubic", rxtal_deg=0.0) -> float:
+    """Elasticity + crystal rotation of a loaded hole / rib2 template, set
+    explicitly on every call (the model is shared by every solve of the
+    process, so nothing may carry over). Returns the rotation in deg.
+
+    elastic: "cubic" (set_cubic_elasticity: the tensor of
+    configs/materials.yaml, rotated by rxtal_deg about x), "iso"
+    (set_isotropic_elasticity: the template's own E / nu; rxtal_deg must be
+    0), or None (keep the template's material; rotation only). Used by the
+    MPh scripts that solve mechanics themselves (scripts/run_opt_comsol.py
+    and the tools built on it); acoustic_comsol.run_mechanical_comsol does
+    the same steps for src/objective.py.
+    """
+    if elastic == "cubic":
+        set_cubic_elasticity(model)
+    elif elastic == "iso":
+        set_isotropic_elasticity(model)
+    elif elastic is not None:
+        raise ValueError(f"elastic must be 'cubic', 'iso' or None, got {elastic!r}")
+    return set_crystal_rotation(model, rxtal_deg)
 
 
 def set_geometry(model, g) -> None:

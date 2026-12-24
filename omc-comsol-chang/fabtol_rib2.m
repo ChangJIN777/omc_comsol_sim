@@ -35,6 +35,8 @@
 %   fabtol_rib2_summary.txt   the summary printed at the end
 %   fabtol_rib2_summary.mat   the same numbers as a struct S (+ T)
 %   fabtol_rib2_hist.png, fabtol_rib2_scatter.png
+%   fabtol_rib2_gapmap.png    gap size against mid-gap frequency; the samples
+%                             whose gap holds cfg.targetFreq are highlighted
 %   sample_0000/ ...          solveBands output of each sample ('comsol' only)
 %
 % STATUS of a sample
@@ -230,6 +232,7 @@ io.summaryTxt  = [io.rootLoc, base, '_summary.txt'];
 io.summaryMat  = [io.rootLoc, base, '_summary.mat'];
 io.histPng     = [io.rootLoc, base, '_hist.png'];
 io.scatterPng  = [io.rootLoc, base, '_scatter.png'];
+io.gapMapPng   = [io.rootLoc, base, '_gapmap.png'];
 
 T = blankTable(X, names, pert, pertCol);
 if ~isempty(ft.resumeFrom)
@@ -437,7 +440,7 @@ end
 
 %% ========================================================================
 function S = fabtolSummary(T, cfg, ft, nom, io)
-%FABTOLSUMMARY  Spread of the figures of merit, yield, sensitivities, figures.
+%FABTOLSUMMARY  Spread of the figures of merit, yield, figures.
 pert = cellstr(ft.perturb);
 nomP  = cellfun(@(n) nom.(n), pert);                    % nominal of each perturbed name
 bound = resolveBounds(ft, pert, nomP);                  % fractions (ft.boundAbs applied)
@@ -509,12 +512,14 @@ fab     = T.fabOK;
 passGap = isGap & fab;
 passSz  = passGap & T.gapSize >= ft.minGapSize;
 passMid = passGap & T.midGap >= ft.midGapBand(1) & T.midGap <= ft.midGapBand(2);
+passTgt = passGap & T.fLo <= cfg.targetFreq & T.fHi >= cfg.targetFreq;   % target in [fLo, fHi]
 crit = { ...
     'fabricable',                                         (solved | isUnf) & fab; ...
     'complete gap present',                               passGap; ...
     sprintf('gapSize >= %.3g GHz', ft.minGapSize*GHz),    passSz; ...
     sprintf('midGap in [%.3g, %.3g] GHz', ft.midGapBand*GHz), passMid; ...
-    'gapSize AND midGap criteria',                        passSz & passMid};
+    'gapSize AND midGap criteria',                        passSz & passMid; ...
+    sprintf('target %.2f GHz inside the gap', cfg.targetFreq*GHz), passTgt};
 L(end+1) = "";
 L(end+1) = sprintf("YIELD (of the %d samples with a definite outcome; failed solves excluded)", nDef);
 S.yield = struct('name', {}, 'count', {}, 'fraction', {}, 'stdErr', {});
@@ -527,40 +532,7 @@ for k = 1:size(crit, 1)
         100*p, 100*se); %#ok<AGROW>
 end
 
-% --- sensitivity ------------------------------------------------------------------
-dX = T{:, strcat('d_', pert)};                          % fractional deviations
-S.fit.midGap  = linearSensitivity(dX(isGap, :), T.midGap(isGap)*GHz);
-S.fit.gapSize = linearSensitivity(dX(isGap, :), T.gapSize(isGap)*GHz);
-fomNames = {'midGap', 'gapSize'};
 L(end+1) = "";
-L(end+1) = "SENSITIVITY (least squares on the samples with a gap: FOM = c0 + sum_j slope_j*delta_j)";
-if any(isNo)
-    L(end+1) = sprintf("  NOTE %d no_gap samples are left out, so the fit only describes the part of the box where the gap survives.", sum(isNo));
-end
-for f = 1:2
-    fit = S.fit.(fomNames{f});
-    if ~fit.ok
-        L(end+1) = sprintf("  %s: not fitted (%s)", fomNames{f}, fit.why); %#ok<AGROW>
-        continue;
-    end
-    L(end+1) = sprintf("  %s   (n = %d, R^2 = %.3f, rms residual %.1f MHz)", ...
-        fomNames{f}, fit.n, fit.R2, 1e3*fit.rmse); %#ok<AGROW>
-    L(end+1) = sprintf("    %-10s %16s %18s %10s %12s", "parameter", "MHz per +1 %", ...
-        "MHz at +bound", "std. beta", "% of var."); %#ok<AGROW>
-    [~, order] = sort(abs(fit.beta), 'descend');
-    for j = order
-        L(end+1) = sprintf("    %-10s %+16.2f %+18.1f %+10.3f %12.1f", pert{j}, ...
-            1e3*fit.slope(j)*0.01, 1e3*fit.slope(j)*bound(j), fit.beta(j), ...
-            100*fit.share(j)); %#ok<AGROW>
-    end
-    L(end+1) = sprintf("    linear worst case over the box: +-%.1f MHz", ...
-        1e3*sum(abs(fit.slope).*bound)); %#ok<AGROW>
-end
-L(end+1) = "  std. beta = slope*std(delta)/std(FOM); % of var. = beta^2/sum(beta^2)";
-if ~isempty(ft.corr)
-    L(end+1) = "  NOTE correlated parameters (ft.corr) share variance: their slopes are less certain,";
-    L(end+1) = "       % of var. ignores the cross terms, and the box worst case assumes independent signs.";
-end
 if io.isDry
     L(end+1) = "*** SYNTHETIC: surrogate backend. NOT physics. ***";
 end
@@ -580,7 +552,7 @@ catch ME
 end
 if ft.savePlots
     try
-        plotFabTol(T, ft, S, io, isGap, isNo, pert);
+        plotFabTol(T, cfg, ft, io, isGap, isNo, pert, passTgt, nDef);
     catch ME
         warning('fabtol_rib2:plotFailed', 'Figures not made: %s', ME.message);
     end
@@ -588,8 +560,10 @@ end
 end
 
 %% ========================================================================
-function plotFabTol(T, ft, S, io, isGap, isNo, pert)
-%PLOTFABTOL  Histograms of the two FOMs and FOM-vs-deviation scatter plots.
+function plotFabTol(T, cfg, ft, io, isGap, isNo, pert, inTgt, nDef)
+%PLOTFABTOL  Histograms of the two FOMs, FOM-vs-deviation scatter plots and
+%   the gap map (gapSize against midGap). inTgt marks the samples whose gap
+%   holds cfg.targetFreq; nDef is the yield denominator of fabtolSummary.
 GHz = 1e-9;
 ref = T(1, :);
 tag = '';
@@ -622,7 +596,6 @@ tl  = tiledlayout(fig, 2, nP, 'TileSpacing', 'compact', 'Padding', 'compact');
 foms = {'midGap', 'gapSize'};
 labs = {'midGap (GHz)', 'gapSize (GHz)'};
 for f = 1:2
-    fit = S.fit.(foms{f});
     for j = 1:nP
         ax = nexttile(tl);
         d  = 100*T.(['d_', pert{j}]);
@@ -631,10 +604,6 @@ for f = 1:2
         if f == 2 && any(isNo)
             scatter(ax, d(isNo), zeros(sum(isNo), 1), 28, [0.8 0.1 0.1], 'x');
         end
-        if fit.ok                       % the fit with the other deviations at 0
-            xs = [min(d), max(d)];
-            plot(ax, xs, fit.intercept + fit.slope(j)*xs/100, 'k-', 'LineWidth', 1);
-        end
         plot(ax, 0, ref.(foms{f})*GHz, 'p', 'MarkerSize', 11, ...
             'MarkerFaceColor', [1 0.85 0], 'MarkerEdgeColor', 'k');
         grid(ax, 'on');
@@ -642,9 +611,64 @@ for f = 1:2
         if j == 1, ylabel(ax, labs{f}); end
     end
 end
-title(tl, ['rib2 fabrication tolerance: dots = samples, line = linear fit, ', ...
-    'star = nominal, x = no gap', tag]);
+title(tl, ['rib2 fabrication tolerance: dots = samples, star = nominal, ', ...
+    'x = no gap', tag]);
 savePng(fig, io.scatterPng);
+
+% ---- gap map: gap size against mid-gap frequency ----
+% The gap [fLo, fHi] holds the target exactly when gapSize >= 2*|midGap - target|
+% (midGap = (fLo + fHi)/2, gapSize = fHi - fLo): the shaded wedge.
+f0    = cfg.targetFreq*GHz;
+isOut = isGap & T.fabOK & ~inTgt;       % a gap, but the target is outside it
+isBad = isGap & ~T.fabOK;               % only with ft.skipUnfab = false
+nNo   = sum(isNo);
+nUnf  = nDef - sum(isGap) - nNo;        % unfab samples that were not solved
+fig = figure('Name', 'fabtol_rib2 gap map', 'Color', 'w', 'Position', [100 100 780 640]);
+ax  = axes(fig);  hold(ax, 'on');
+hOut = scatter(ax, T.midGap(isOut)*GHz, T.gapSize(isOut)*GHz, 32, [0.60 0.60 0.60], 'filled');
+hIn  = scatter(ax, T.midGap(inTgt)*GHz, T.gapSize(inTgt)*GHz, 46, [0.15 0.65 0.30], ...
+    'filled', 'MarkerEdgeColor', 'k');
+h   = [hIn, hOut];                      % explicit handles: empty groups stay listed
+lab = {sprintf('target in gap: %d / %d = %.1f %%', sum(inTgt), nDef, ...
+           100*sum(inTgt)/max(nDef, 1)), ...
+       sprintf('target outside gap: %d', sum(isOut))};
+if any(isBad)
+    h(end+1)   = scatter(ax, T.midGap(isBad)*GHz, T.gapSize(isBad)*GHz, 36, ...
+        [0.8 0.1 0.1], 'x', 'LineWidth', 1.2);
+    lab{end+1} = sprintf('gap, but not fabricable: %d', sum(isBad));
+end
+if ref.status == "ok"
+    inOut = 'outside';
+    if ref.fabOK && ref.fLo <= cfg.targetFreq && ref.fHi >= cfg.targetFreq
+        inOut = 'in';
+    end
+    h(end+1)   = plot(ax, ref.midGap*GHz, ref.gapSize*GHz, 'p', 'MarkerSize', 14, ...
+        'MarkerFaceColor', [1 0.85 0], 'MarkerEdgeColor', 'k', 'LineStyle', 'none');
+    lab{end+1} = sprintf('nominal (target %s gap)', inOut);
+end
+% Axis limits from the data (the target is always in view), then the wedge.
+xData = [T.midGap(isGap); ref.midGap; cfg.targetFreq]*GHz;
+xData = xData(isfinite(xData));
+yData = [T.gapSize(isGap); ref.gapSize]*GHz;
+yData = yData(isfinite(yData) & yData > 0);
+padX  = max(0.08*(max(xData) - min(xData)), 0.05);
+xl    = [min(xData) - padX, max(xData) + padX];
+yTop  = 1;                              % no gap at all: an empty 0 ... 1 GHz frame
+if ~isempty(yData), yTop = 1.1*max(yData); end
+xx = unique([linspace(xl(1), xl(2), 201), f0]);
+yy = min(2*abs(xx - f0), yTop);
+h(end+1)   = patch(ax, [xx, fliplr(xx)], [yy, yTop*ones(size(xx))], [0.15 0.65 0.30], ...
+    'FaceAlpha', 0.10, 'EdgeColor', 'none');
+lab{end+1} = 'gap contains the target: gapSize \geq 2|midGap - target|';
+uistack(h(end), 'bottom');
+markX(ax, f0, 'k--', sprintf('target %.4g GHz', f0));
+xlim(ax, xl);  ylim(ax, [0 yTop]);
+grid(ax, 'on');  box(ax, 'on');
+xlabel(ax, 'mid-gap frequency (GHz)');  ylabel(ax, 'gap size (GHz)');
+title(ax, {['rib2 fabrication tolerance: gap size against mid-gap', tag], ...
+    sprintf('%d samples with a gap; not shown: %d no gap, %d unfab', sum(isGap), nNo, nUnf)});
+legend(ax, h, lab, 'Location', 'southoutside');
+savePng(fig, io.gapMapPng);
 end
 
 %% ========================================================================
@@ -701,38 +725,6 @@ pos = 1 + (numel(v) - 1)*p/100;
 lo  = floor(pos);
 hi  = ceil(pos);
 q   = v(lo) + (v(hi) - v(lo))*(pos - lo);
-end
-
-%% ========================================================================
-function fit = linearSensitivity(dX, y)
-%LINEARSENSITIVITY  y = c0 + dX*slope by least squares.
-%   dX: n x p fractional deviations, y: n x 1. slope is per unit fraction
-%   (x 0.01 = per +1 %). beta = slope.*std(dX)/std(y); share = beta.^2/sum.
-[n, p] = size(dX);
-fit = struct('ok', false, 'why', '', 'n', n, 'intercept', NaN, 'slope', nan(1, p), ...
-    'beta', nan(1, p), 'share', nan(1, p), 'R2', NaN, 'rmse', NaN);
-if n < p + 2
-    fit.why = sprintf('%d samples with a gap, at least %d needed', n, p + 2);
-    return;
-end
-if std(y) == 0
-    fit.why = 'the FOM does not vary';
-    return;
-end
-if rank(dX - mean(dX, 1)) < p
-    fit.why = 'the deviations are linearly dependent (a parameter never varied, or an ft.corr rho of +-1 locks two)';
-    return;
-end
-M   = [ones(n, 1), dX];
-b   = M \ y;
-res = y - M*b;
-fit.ok        = true;
-fit.intercept = b(1);
-fit.slope     = b(2:end).';
-fit.beta      = fit.slope .* std(dX, 0, 1) / std(y);
-fit.share     = fit.beta.^2 / sum(fit.beta.^2);
-fit.R2        = 1 - sum(res.^2)/sum((y - mean(y)).^2);
-fit.rmse      = sqrt(sum(res.^2)/(n - p - 1));
 end
 
 %% ========================================================================

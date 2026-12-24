@@ -11,5 +11,17 @@ n_iter: 80               # optimization iterations after the initial samples
 optical: surrogate       # optical backend: surrogate | mpb | comsol
 mech: surrogate_stub     # mechanical backend: comsol | surrogate_stub
 
+# Hole cell, COMSOL mechanics only (optional; absent = these defaults).
+#   elastic    cubic  the cubic diamond tensor C11/C12/C44 + density of
+#                     configs/materials.yaml, written into the template at
+#                     run time (as the rib2 cell; the template's own isotropic
+#                     E/nu is overridden). Records get their own id.
+#              iso    the template's isotropic E = 1050 GPa, nu = 0.1: the
+#                     behaviour (and record ids) before the cubic tensor.
+#   rxtal_deg  crystal rotation about the thickness axis x: 0 = beam (z) and
+#              width (y) along <100>; 45 = along <110>. cubic only.
+elastic: cubic
+rxtal_deg: 0
+
 # Optimizer backend: auto (numpy fallback -> Optuna -> BoTorch), or force one.
 backend: auto            # auto | random | optuna | botorch

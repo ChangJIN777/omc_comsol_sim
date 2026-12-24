@@ -15,6 +15,13 @@ Tidy3D refuses to run (cloud not allowed, dry run, budget reached, ...) costs
 no COMSOL time: that record is saved with status "optical_not_run" and the
 loop stops.
 
+Mechanics (`elastic:` in the config): the cubic diamond tensor of
+configs/materials.yaml by default, written into the loaded template before
+every candidate (rotation `rxtal_deg`: 0 = beam along <100>, 45 = <110>);
+`elastic: iso` keeps the template's isotropic E = 1050 GPa, nu = 0.1 and the
+old record ids. Same keys, ids and record fields as run_one.py
+(src/objective.py); only prior records of the same elastic model seed TPE.
+
 Usage:
     python scripts/run_opt_comsol.py                              # uses configs/run_opt_comsol.yaml
     python scripts/run_opt_comsol.py --config path/to/run_opt_comsol.yaml
@@ -45,7 +52,12 @@ from geometry import (u_to_geometry, check_feasibility, load_bounds, Geometry,
                       resolve_xsect, diamond_index, z_mirror_symmetric)
 from bandgap import largest_gap, all_gaps, Gap
 from comsol_client import (get_model, template_path, LEGACY_XSECT,
-                           THICKNESS_PARAM)
+                           THICKNESS_PARAM, set_elasticity)
+# Elasticity of the hole cell, shared with src/objective.py (run_one.py /
+# run_loop.py): same config keys, same validation, same record fields and
+# the same id tag, so both paths solve and label a cell alike.
+from objective import (resolve_hole_elastic, hole_elastic_model,
+                       hole_elastic_tag, record_elastic_tag, record_hole_elastic)
 from database import save_result
 # Optical search + gap helpers now live in src/comsol_optics.py (shared with
 # the rib cell); imported under their old names, so nothing below changes.
@@ -358,12 +370,37 @@ def score_result(G_o, G_m, f_o_c, f_m_c, t=None, w=None, a=None, *, require_opt=
     return float(max(REAL_SCORE_FLOOR, base - pen_g - pen_of - pen_mf - pen_lc))
 
 
+# ── Elasticity options of the scripts built on evaluate() ────────────────────
+
+def add_elastic_cli(ap):
+    """--elastic cubic|iso (default cubic) and --rxtal-deg 0|45 (default 0),
+    the CLI form of the `elastic` / `rxtal_deg` config keys (eval_*.py)."""
+    ap.add_argument("--elastic", default="cubic", choices=("cubic", "iso"),
+                    help="elasticity of the mechanical sweep: cubic (default, "
+                         "C11/C12/C44 of configs/materials.yaml) or iso (the "
+                         "template's E = 1050 GPa, nu = 0.1; old record ids)")
+    ap.add_argument("--rxtal-deg", type=float, default=0.0,
+                    help="crystal rotation about the thickness axis for "
+                         "--elastic cubic: 0 (beam along <100>) or 45 (<110>)")
+
+
+def elastic_cli(ap, args):
+    """Validated (elastic, rxtal, elastic_tag) of add_elastic_cli options;
+    a bad combination is an argparse error, before COMSOL starts."""
+    try:
+        elastic, rxtal = resolve_hole_elastic(args.elastic, args.rxtal_deg)
+    except ValueError as err:
+        ap.error(str(err))
+    return elastic, rxtal, hole_elastic_tag(hole_elastic_model(elastic, rxtal))
+
+
 # ── Full single-candidate evaluation ─────────────────────────────────────────
 
 LEGACY_INDEX = 2.40     # n of the templates; ids made with it carry no index
 
 
-def _make_id(params: dict, xsect=None, index=None, optical_tag=None) -> str:
+def _make_id(params: dict, xsect=None, index=None, optical_tag=None,
+             elastic_tag=None) -> str:
     """Hash physical geometry (nm-rounded) — bounds-independent unique ID.
 
     The cross-section and the diamond index are part of the hash whenever
@@ -375,6 +412,12 @@ def _make_id(params: dict, xsect=None, index=None, optical_tag=None) -> str:
     optical_tag: None for COMSOL optics (ids unchanged); for Tidy3D the
     optical_tidy3d.id_settings string (engine, k sampling, index, numerics,
     xsect), so a Tidy3D record never replaces a COMSOL one of the same cell.
+
+    elastic_tag: objective.hole_elastic_tag of the record's elastic model,
+    the same string src/objective.py puts into its ids. None (isotropic, the
+    template's E / nu) keeps the id every record had before the cubic
+    tensor; a cubic tag gives a new id, so a cubic record never replaces an
+    isotropic one of the same cell.
     """
     key = {k: round(v * 1e9, 2) for k, v in sorted(params.items())}
     if xsect is not None and xsect != LEGACY_XSECT["hole"]:
@@ -383,6 +426,8 @@ def _make_id(params: dict, xsect=None, index=None, optical_tag=None) -> str:
         key["n_diamond"] = round(float(index), 6)
     if optical_tag is not None:
         key["optical"] = optical_tag
+    if elastic_tag is not None:
+        key["elastic"] = elastic_tag
     key = json.dumps(key, sort_keys=True)
     return "opt_" + hashlib.sha1(key.encode()).hexdigest()[:12]
 
@@ -394,8 +439,20 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
              optical="comsol", tidy3d_options=None, tidy3d_tag=None,
              index=None, verbose=True, lambda_opt_f=LAMBDA_OPT_F,
              opt_f_tol_hz=OPT_F_TOL_HZ,
-             g_min_mech_ghz=G_MIN_MECH_GHZ, lambda_mech_window=LAMBDA_MECH_F):
+             g_min_mech_ghz=G_MIN_MECH_GHZ, lambda_mech_window=LAMBDA_MECH_F,
+             elastic="cubic", rxtal_deg=0.0):
     """Set geometry, run both sweeps, return result dict.
+
+    elastic / rxtal_deg: elasticity of the mechanical sweep, as the hole
+    path of src/objective.py (objective.resolve_hole_elastic): "cubic"
+    (default; the tensor of configs/materials.yaml, rotated by rxtal_deg =
+    0 (beam along <100>) or 45 (<110>) about the thickness axis x) or "iso"
+    (the template's E = 1050 GPa, nu = 0.1). Set on the model on EVERY call
+    (comsol_client.set_elasticity), right before the mechanical sweep: the
+    model is reused for every candidate. The record gets elastic_model and
+    rxtal_deg, and a cubic record an id with the elastic tag; Tidy3D's
+    results folder keeps the optics-only id (a cubic run of a cell whose
+    optics were downloaded reuses them).
 
     Optical gap (score version 2 on, as the rib): the fundamental gap at the
     zone edge wherever it is centred (no +/- 30 % centre window); how far it
@@ -431,7 +488,11 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
     xsect = resolve_xsect(LEGACY_XSECT["hole"] if xsect is None else xsect)
     if index is None:
         index = diamond_index()
-    rid = _make_id(g.as_dict(), xsect, index, tidy3d_tag)
+    elastic, rxtal = resolve_hole_elastic(elastic, rxtal_deg)
+    elastic_model = hole_elastic_model(elastic, rxtal)
+    rid_optics = _make_id(g.as_dict(), xsect, index, tidy3d_tag)
+    rid = _make_id(g.as_dict(), xsect, index, tidy3d_tag,
+                   hole_elastic_tag(elastic_model))
 
     # ── Optical, Tidy3D (before mechanics: a refused run costs no COMSOL time)
     t3d_record = {}
@@ -439,7 +500,7 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
     if optical == "tidy3d":
         from optical_tidy3d import run_optical_tidy3d
         o = run_optical_tidy3d(
-            g, celltype="hole", eval_id=rid, f_target=OPT_F_TARGET,
+            g, celltype="hole", eval_id=rid_optics, f_target=OPT_F_TARGET,
             options=tidy3d_options, optical_study=study_opt, n_k_default=n_k,
             xsect=xsect, verbose=verbose,
             on_progress=lambda m: print(f"       [tidy3d] {m}", flush=True),
@@ -459,6 +520,9 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
         model.parameter(name, f"{val}[m]")
 
     # ── Mechanical ────────────────────────────────────────────────────────────
+    # elasticity on every call: the model is shared by every candidate (and
+    # by any other script of this process), so nothing may carry over
+    set_elasticity(model, elastic, rxtal)
     k_m, freqs_m, fy_arr = _mech_sweep(model, g, study_mech, n_k, n_bands_mech,
                                         compute_fy=compute_fy)
     with warnings.catch_warnings():
@@ -506,6 +570,7 @@ def evaluate(model, u, g, *, n_k, n_bands_mech, n_bands_opt,
         optical_engine=optical, xsect=xsect, optical_index=index,
         optical_z_symmetry=z_mirror_symmetric(xsect),
         optical_z_family=z_family,
+        elastic_model=elastic_model, rxtal_deg=rxtal,
         # per k: every returned optical mode and its thickness-parity fraction
         _freqs_o_all=z_info.get("freqs_all_hz"),
         _z_even_fraction=z_info.get("z_even_fraction"),
@@ -578,15 +643,25 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                    g_min_opt=G_MIN_OPT, g_min_mech=G_MIN_MECH,
                    optical_engine="comsol", fixed_t=None,
                    lambda_opt_f=LAMBDA_OPT_F, opt_f_tol_hz=OPT_F_TOL_HZ,
-                   g_min_mech_ghz=G_MIN_MECH_GHZ, lambda_mech_window=LAMBDA_MECH_F):
+                   g_min_mech_ghz=G_MIN_MECH_GHZ, lambda_mech_window=LAMBDA_MECH_F,
+                   elastic_model=None):
     """optical_engine: only prior records solved with this optics engine seed
     the model (records without the field are COMSOL ones); COMSOL and Tidy3D
     gaps of the same cell differ, so mixing them would confuse TPE.
+
+    elastic_model: the run's objective.hole_elastic_model (None = the
+    default, cubic at 0 deg). Only prior records solved with the same
+    elastic model seed the model (objective.record_elastic_tag; records
+    without `elastic_model` are isotropic): cubic and isotropic mechanical
+    gaps of the same cell differ.
 
     fixed_t [m]: the thickness is not searched; Optuna's space is u0..u3
     (a, w, hx, hy) and only prior records with t within FIXED_T_TOL of
     fixed_t seed it (others would be read as if they were at fixed_t)."""
     dims = _search_dims(fixed_t)
+    if elastic_model is None:
+        elastic_model = hole_elastic_model(*resolve_hole_elastic())
+    want_etag = hole_elastic_tag(elastic_model)
     try:
         import optuna
         from geometry import phys_to_u
@@ -602,6 +677,7 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
             n_added = 0
             n_other_engine = 0
             n_other_t = 0
+            n_other_elastic = 0
             n_old_gap = 0
             for r in prior_results:
                 params = r.get("params")
@@ -609,6 +685,9 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                     continue
                 if (r.get("optical_engine") or "comsol") != optical_engine:
                     n_other_engine += 1
+                    continue
+                if record_elastic_tag(r) != want_etag:
+                    n_other_elastic += 1
                     continue
                 if fixed_t is not None and (
                         params.get("t") is None
@@ -652,7 +731,9 @@ def make_optimizer(n_init, seed=0, prior_results=None, bounds=None,
                   + (f"; {n_other_engine} prior result(s) of another optics engine "
                      f"not used" if n_other_engine else "")
                   + (f"; {n_other_t} prior result(s) at another thickness not used"
-                     if n_other_t else ""))
+                     if n_other_t else "")
+                  + (f"; {n_other_elastic} prior result(s) of another elastic "
+                     f"model not used" if n_other_elastic else ""))
             if n_old_gap:
                 print(f"  [Optuna] {n_old_gap} seed(s) are score-version-1 records: "
                       "their optical gap was chosen with the old +/- 30 % centre "
@@ -2014,6 +2095,12 @@ def _run_characterization(model, best_rec, args, out_dir=None, no_cache=False):
     geometry (same ``u`` vector) the COMSOL sweeps are skipped entirely and
     the figure is regenerated from the cache.  Pass ``no_cache=True`` (or
     ``--no-cache`` in characterize_best.py) to force a fresh run.
+
+    Elasticity: the mechanical sweeps use the elastic model of best_rec
+    (objective.record_hole_elastic: its `elastic_model`; a record without
+    one falls back to args.elastic / args.rxtal_deg when given, else to the
+    isotropic template material it was solved with). The NPZ cache is only
+    reused for the same elastic model.
     """
     if out_dir is None:
         out_dir = os.path.dirname(args.out_fig)
@@ -2041,13 +2128,32 @@ def _run_characterization(model, best_rec, args, out_dir=None, no_cache=False):
     print(f"{'='*60}")
 
     u_key = np.asarray(best_rec["u"], dtype=np.float64)
+    cli_elastic = getattr(args, "elastic", None)
+    elastic, rxtal = record_hole_elastic(
+        best_rec, None if cli_elastic is None
+        else (cli_elastic, getattr(args, "rxtal_deg", None)))
+    elastic_model = hole_elastic_model(elastic, rxtal)
+    elastic_key = hole_elastic_tag(elastic_model) or "iso"
+    elastic_text = (f"cubic, rxtal {rxtal:g} deg" if elastic == "cubic"
+                    else "isotropic (E 1050 GPa, nu 0.1)")
+    print(f"  elasticity: {elastic_text}"
+          + ("" if best_rec.get("elastic_model") else
+             "  (record has no elastic_model: "
+             + ("from --elastic)" if cli_elastic is not None
+                else "solved with the isotropic template)")))
 
     # ── Try loading from NPZ cache ─────────────────────────────────────────────
     _use_cache = False
     if not no_cache and os.path.isfile(cache_path):
         try:
             c = np.load(cache_path, allow_pickle=False)
-            if (c["u_key"].shape == u_key.shape and
+            # caches written before the elastic key were isotropic
+            c_elastic = (str(c["elastic_key"]) if "elastic_key" in c.files
+                         else "iso")
+            if c_elastic != elastic_key:
+                print(f"  [cache] elastic model changed ({c_elastic} -> "
+                      f"{elastic_key}) — running fresh COMSOL sweeps.")
+            elif (c["u_key"].shape == u_key.shape and
                     np.allclose(c["u_key"], u_key, atol=1e-9)):
                 print("  [cache] geometry matches — loading from NPZ, skipping COMSOL.")
                 k_TE         = c["k_TE"]
@@ -2095,6 +2201,9 @@ def _run_characterization(model, best_rec, args, out_dir=None, no_cache=False):
     if not _use_cache:
         for name, val in g.as_dict().items():
             model.parameter(name, f"{val}[m]")
+        # the record's elastic model, before every sweep (the optical studies
+        # do not use it; the mechanical ones and the mode extraction do)
+        set_elasticity(model, elastic, rxtal)
 
         N_K  = 15
         N_BO = 12   # bands for visualization (more than optimization for smooth curves)
@@ -2163,6 +2272,7 @@ def _run_characterization(model, best_rec, args, out_dir=None, no_cache=False):
             os.makedirs(out_dir, exist_ok=True)
             np.savez(cache_path,
                      u_key       = u_key,
+                     elastic_key = np.str_(elastic_key),
                      k_TE        = k_TE,
                      freqs_TE    = freqs_TE,
                      k_TM        = k_TM,
@@ -2229,6 +2339,7 @@ def _run_characterization(model, best_rec, args, out_dir=None, no_cache=False):
         f"  G_m   = {best_rec['G_m']*100:.1f}%   gap: {gap_m_str}",
         f"  f_o   = {best_rec.get('f_o_nm', 0):.0f} nm",
         f"  f_m   = {best_rec.get('f_m_GHz', 0):.2f} GHz",
+        f"  elastic: {elastic_text}",
         "",
         f"  score = {best_rec['score']:+.4f}",
         f"  (target: 0.40)",
@@ -2258,7 +2369,7 @@ def _run_characterization(model, best_rec, args, out_dir=None, no_cache=False):
         f"Best unit cell  |  score={best_rec['score']:+.4f}  "
         f"G_o={best_rec['G_o']*100:.1f}%  G_m={best_rec['G_m']*100:.1f}%  "
         f"f_o={best_rec.get('f_o_nm', 0):.0f} nm  "
-        f"f_m={best_rec.get('f_m_GHz', 0):.2f} GHz",
+        f"f_m={best_rec.get('f_m_GHz', 0):.2f} GHz  |  {elastic_text}",
         fontsize=11, y=0.995)
 
     os.makedirs(out_dir, exist_ok=True)
@@ -2651,6 +2762,19 @@ def main():
         print(f"[FAIL] optical: {optical!r} is not available in this hole-cell "
               "loop; use comsol or tidy3d.")
         sys.exit(2)
+    # Elasticity of the mechanical sweep (as run_one.py / run_loop.py):
+    # `elastic: cubic` (default; C11/C12/C44 of configs/materials.yaml) |
+    # `iso` (the template's E = 1050 GPa, nu = 0.1, the ids of old records),
+    # and `rxtal_deg: 0` (beam along <100>, default) | `45` (<110>, cubic
+    # only). Validated here, before COMSOL starts.
+    try:
+        elastic, rxtal = resolve_hole_elastic(cfg.get("elastic"),
+                                              cfg.get("rxtal_deg"))
+    except ValueError as err:
+        print(f"[FAIL] elastic / rxtal_deg: {err}")
+        sys.exit(2)
+    elastic_model = hole_elastic_model(elastic, rxtal)
+    elastic_tag = hole_elastic_tag(elastic_model)
 
     # Populate a Namespace so the rest of main() keeps referring to args.<key>.
     # `resume` is intentionally not read: it was already a legacy no-op (prior
@@ -2769,6 +2893,13 @@ def main():
     print(f"Cross-section: {xsect}  |  template: {os.path.basename(template)}  |  "
           f"diamond index: {index}  |  optical modes: "
           + ("thickness-even only" if z_mirror_symmetric(xsect) else "all"))
+    print("Elasticity: " + (
+        f"cubic C11/C12/C44 = {elastic_model['C11_GPa']:g}/"
+        f"{elastic_model['C12_GPa']:g}/{elastic_model['C44_GPa']:g} GPa "
+        f"(configs/materials.yaml), crystal rotation {rxtal:g} deg "
+        f"(beam along {'<110>' if rxtal else '<100>'})"
+        if elastic == "cubic" else
+        "isotropic, the template's E = 1050 GPa, nu = 0.1 (elastic: iso)"))
 
     model  = get_model(template)
     avail  = set(model.studies())
@@ -2798,7 +2929,8 @@ def main():
                                optical_engine=optical, fixed_t=fixed_t,
                                lambda_opt_f=lambda_opt_f, opt_f_tol_hz=opt_f_tol_hz,
                                g_min_mech_ghz=g_min_mech_ghz,
-                               lambda_mech_window=lambda_mech_window)
+                               lambda_mech_window=lambda_mech_window,
+                               elastic_model=elastic_model)
     print(f"Optimizer: {optimizer[0]}  |  n_init={args.n_init}  "
           f"n_iter={args.n_iter}  n_k={args.n_k}  compute_fy={compute_fy}")
     print(f"Scoring: require_opt={require_opt} (g_min={args.g_min_opt})  "
@@ -2828,7 +2960,9 @@ def main():
     if optical == "tidy3d":
         from optical_tidy3d import Hdf5Keeper
         keeper = Hdf5Keeper(tidy3d_options)
-        keeper.seed(prior)
+        # best of earlier sessions with this run's elastic model only (the
+        # scores of another elastic model are not comparable)
+        keeper.seed([r for r in prior if record_elastic_tag(r) == elastic_tag])
         if keeper.policy != "all":
             print(f"Tidy3D keep_hdf5: {keeper.policy} (params.json, plan.json, "
                   "bands.csv, evaluation.json are kept for every cell)")
@@ -2856,11 +2990,13 @@ def main():
         ok, reasons = check_feasibility(g, bounds, xsect if xsect_given else None)
 
         if not ok:
-            rec = dict(id=_make_id(g.as_dict(), xsect, index, tidy3d_tag), u=u,
+            rec = dict(id=_make_id(g.as_dict(), xsect, index, tidy3d_tag,
+                                   elastic_tag), u=u,
                        score=INFEASIBLE_SCORE, G_o=0.0, G_m=0.0,
                        status="infeasible", reasons=reasons, xsect=xsect,
                        optical_backend=optical, mech_backend="comsol",
                        optical_engine=optical,
+                       elastic_model=elastic_model, rxtal_deg=rxtal,
                        optical_gap=0.0, mechanical_gap=0.0,
                        optical_center_frequency=0.0,
                        mechanical_center_frequency=0.0,
@@ -2892,13 +3028,16 @@ def main():
                            index=index, lambda_opt_f=lambda_opt_f,
                            opt_f_tol_hz=opt_f_tol_hz,
                            g_min_mech_ghz=g_min_mech_ghz,
-                           lambda_mech_window=lambda_mech_window)
+                           lambda_mech_window=lambda_mech_window,
+                           elastic=elastic, rxtal_deg=rxtal)
         except Exception as e:
-            rec = dict(id=_make_id(g.as_dict(), xsect, index, tidy3d_tag), u=u,
+            rec = dict(id=_make_id(g.as_dict(), xsect, index, tidy3d_tag,
+                                   elastic_tag), u=u,
                        score=FAILED_SCORE, G_o=0.0, G_m=0.0,
                        status="failed", error=str(e), xsect=xsect,
                        optical_backend=optical, mech_backend="comsol",
                        optical_engine=optical, optical_index=index,
+                       elastic_model=elastic_model, rxtal_deg=rxtal,
                        optical_gap=0.0, mechanical_gap=0.0,
                        optical_center_frequency=0.0,
                        mechanical_center_frequency=0.0,
@@ -2989,12 +3128,15 @@ def main():
               f"hx={best['params']['hx']*1e9:.0f}  hy={best['params']['hy']*1e9:.0f}  "
               f"t={best['params'].get('t',0.22e-6)*1e9:.0f}")
         print(f"  u vector   : {[round(x,4) for x in best['u']]}")
-    # Also show overall best across all runs
-    all_succ = [r for r in results if r.get("G_o", 0) > 0 or r.get("G_m", 0) > 0]
+    # Also show overall best across all runs (of this run's elastic model:
+    # the mechanical gaps of another one are not comparable)
+    all_succ = [r for r in results
+                if (r.get("G_o", 0) > 0 or r.get("G_m", 0) > 0)
+                and record_elastic_tag(r) == elastic_tag]
     if all_succ:
         best_all = max(all_succ, key=lambda r: r.get("score", -99))
         if best_rec is None or best_all["id"] != best_rec["id"]:
-            print(f"\nOverall best across all runs:")
+            print(f"\nOverall best across all runs ({elastic} elasticity):")
             print(f"  Score={best_all['score']:+.4f}  "
                   f"G_o={best_all['G_o']*100:.1f}%  G_m={best_all['G_m']*100:.1f}%  "
                   f"a={best_all['params']['a']*1e9:.0f}  "
@@ -3022,7 +3164,10 @@ def main():
                "--out-dir",    out_dir,
                "--study-opt",  args.study_opt,
                "--study-mech", args.study_mech,
-               "--xsect",      xsect]
+               "--xsect",      xsect,
+               # best record of THIS run's elastic model, re-solved with it
+               "--elastic",    elastic,
+               "--rxtal-deg",  f"{rxtal:g}"]
         if not args.compute_fy:
             cmd.append("--no-fy")
         # The child prints the same dashboard glyphs (arrows, box-drawing);

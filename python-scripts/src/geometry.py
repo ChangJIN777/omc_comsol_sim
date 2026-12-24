@@ -206,7 +206,7 @@ def diamond_elastic(path: str | None = None) -> Dict[str, float]:
     """Cubic diamond elastic constants of materials.yaml (crystal axes).
 
     Returns {"C11_GPa", "C12_GPa", "C44_GPa", "density_kg_m3"} as floats.
-    Used by comsol_client.set_cubic_elasticity (rib2 cell).
+    Used by comsol_client.set_cubic_elasticity (hole and rib2 cells).
     """
     with open(path or _MATERIALS) as fh:
         d = yaml.safe_load(fh)["diamond"]

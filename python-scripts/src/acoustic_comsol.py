@@ -24,7 +24,8 @@ try:
     from comsol_client import (have_mph as _have_mph_fn, get_model as _get_model,
                                set_geometry as _set_geometry,
                                set_crystal_rotation as _set_crystal_rotation,
-                               set_cubic_elasticity as _set_cubic_elasticity)
+                               set_cubic_elasticity as _set_cubic_elasticity,
+                               set_isotropic_elasticity as _set_isotropic_elasticity)
     _HAVE_MPH = _have_mph_fn()
 except Exception:  # pragma: no cover
     _HAVE_MPH = False
@@ -36,6 +37,12 @@ except Exception:  # pragma: no cover
         raise RuntimeError("comsol_client not available")
     def _set_cubic_elasticity(model, constants=None):
         raise RuntimeError("comsol_client not available")
+    def _set_isotropic_elasticity(model):
+        raise RuntimeError("comsol_client not available")
+
+# Values of run_mechanical_comsol(elastic=...): None keeps the material the
+# template was saved with; "cubic" / "iso" set it explicitly on every call.
+ELASTIC_MODES = (None, "cubic", "iso")
 
 _TEMPLATE = os.path.join(os.path.dirname(__file__), "..", "comsol",
                          "omc_unitcell_iso.mph")
@@ -79,19 +86,25 @@ def run_mechanical_comsol(g, *, n_k=15, n_bands=12, shift_GHz=8.0,
                           study="mech sym", rxtal_deg=0.0, elastic=None):
     """Solve the mechanical band structure. Returns dict with freqs [n_k,n_bands] in Hz.
 
-    rxtal_deg: crystal rotation about the slab normal (rib templates built
-    with the global parameter rxt; 0 = beam along <100>, 45 = <110>; see
-    geometry.resolve_rxtal). It is set on every call, since the loaded model
-    is a shared singleton. A template without rxt (the isotropic hole
-    templates, older rib templates) accepts 0 only.
+    rxtal_deg: crystal rotation about the slab normal x (global parameter
+    rxt; 0 = beam along <100>, 45 = <110>; see geometry.resolve_rxtal). It
+    is set on every call, since the loaded model is a shared singleton. A
+    template without rxt (hole / rib2 templates without elastic="cubic",
+    older rib templates) accepts 0 only. It only means something for a cubic
+    tensor; objective.py refuses a rotation with elastic "iso".
 
-    elastic: None keeps the template's own material (hole, rib). "cubic"
-    writes the cubic diamond tensor of configs/materials.yaml into the
-    loaded model first (comsol_client.set_cubic_elasticity; rib2 cell),
-    which also defines rxt, so rxtal_deg 0 or 45 works on any template.
+    elastic: None keeps the template's own material (rib: built cubic).
+    "cubic" writes the cubic diamond tensor of configs/materials.yaml into
+    the loaded model first (comsol_client.set_cubic_elasticity; hole and
+    rib2 cells), which also defines rxt, so rxtal_deg 0 or 45 works on any
+    template. "iso" switches lemm1 back to the isotropic E / nu the template
+    was saved with (comsol_client.set_isotropic_elasticity; hole cell,
+    `elastic: iso`), so a cubic solve earlier in this process on the shared
+    model cannot leak into it.
     """
-    if elastic not in (None, "cubic"):
-        raise ValueError(f"elastic must be None or 'cubic', got {elastic!r}")
+    if elastic not in ELASTIC_MODES:
+        raise ValueError(f"elastic must be one of {ELASTIC_MODES}, "
+                         f"got {elastic!r}")
     if not _HAVE_MPH:
         raise RuntimeError("MPh not importable. On the Mac: pip install MPh, "
                            "and ensure a COMSOL server is reachable.")
@@ -108,6 +121,8 @@ def run_mechanical_comsol(g, *, n_k=15, n_bands=12, shift_GHz=8.0,
     _set_geometry(model, g)
     if elastic == "cubic":
         _set_cubic_elasticity(model)
+    elif elastic == "iso":
+        _set_isotropic_elasticity(model)
     # crystal rotation, on every call: the model is shared, so a rotation set
     # for a previous cell must not carry over.
     _set_crystal_rotation(model, rxtal_deg)

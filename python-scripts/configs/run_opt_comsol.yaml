@@ -48,6 +48,21 @@ n_bands_opt: 6
 # warm start would otherwise mix results of different cells.
 xsect: rect
 
+# ── Elasticity of the mechanical sweep (hole cell; as run_one.py) ────────────
+#   elastic    cubic  the cubic diamond tensor C11/C12/C44 + density of
+#                     configs/materials.yaml, written into the template before
+#                     every candidate (the template's isotropic E/nu is
+#                     overridden). Records get an id with the elastic tag.
+#              iso    the template's isotropic E = 1050 GPa, nu = 0.1: the
+#                     physics and record ids of every run before 2026-12-18.
+#   rxtal_deg  crystal rotation about the thickness axis x: 0 = beam (z) and
+#              width (y) along <100>; 45 = along <110>. cubic only.
+# Only prior records of the same elastic model seed the optimizer (records
+# without `elastic_model` are isotropic), so resuming an isotropic out_json
+# with cubic keeps the old records in the file but does not use them.
+elastic: cubic
+rxtal_deg: 0
+
 # ── Optics engine ─────────────────────────────────────────────────────────────
 # optical: comsol (default; the `tidy3d:` section below is then ignored) | tidy3d.
 #   tidy3d  optical gap from Tidy3D FDTD on the Flexcompute CLOUD (COSTS

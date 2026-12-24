@@ -303,8 +303,10 @@ def test_hole_comsol_loop_ids_and_default():
         return k, f, np.ones_like(f)
 
     model = mock.MagicMock()
-    real = (loop._opt_sweep, loop._mech_sweep)
+    real = (loop._opt_sweep, loop._mech_sweep, loop.set_elasticity)
     loop._opt_sweep, loop._mech_sweep = fake_opt_sweep, fake_mech_sweep
+    elastic_calls = []
+    loop.set_elasticity = lambda m, e, r: elastic_calls.append((e, r))
     try:
         g = Geometry(**p)
         kw = dict(n_k=3, n_bands_mech=2, n_bands_opt=2, study_mech="mech sym",
@@ -312,13 +314,19 @@ def test_hole_comsol_loop_ids_and_default():
         r_legacy = loop.evaluate(model, [0.5] * 5, g, **kw)
         r_rect = loop.evaluate(model, [0.5] * 5, g, xsect="rect", **kw)
         r_wedge = loop.evaluate(model, [0.5] * 5, g, xsect="wedge", **kw)
+        r_wedge_iso = loop.evaluate(model, [0.5] * 5, g, xsect="wedge",
+                                    elastic="iso", **kw)
     finally:
-        loop._opt_sweep, loop._mech_sweep = real
+        loop._opt_sweep, loop._mech_sweep, loop.set_elasticity = real
+    assert elastic_calls == [("cubic", 0.0)] * 3 + [("iso", 0.0)]
     assert calls == [("opt TE", None, "t"), ("opt TE", "even", "t"),
-                     ("opt TE", None, "t")]
+                     ("opt TE", None, "t"), ("opt TE", None, "t")]
     assert r_legacy["xsect"] == "wedge" and r_legacy["id"] == r_wedge["id"]
     assert r_rect["id"] != r_wedge["id"] and r_wedge["id"] != legacy  # n changed
-    assert r_wedge["id"] == loop._make_id(p, "wedge", N)
+    # cubic (default): the elastic tag of src/objective.py; iso: the old id
+    etag = objective.hole_elastic_tag(objective.hole_elastic_model("cubic"))
+    assert r_wedge["id"] == loop._make_id(p, "wedge", N, None, etag)
+    assert r_wedge_iso["id"] == loop._make_id(p, "wedge", N) != r_wedge["id"]
     assert r_rect["optical_z_family"] == "even" and r_wedge["optical_z_family"] is None
     assert r_rect["optical_index"] == N and r_rect["_z_even_fraction"] == [[0.97, 0.02]]
     assert r_rect["mechanical_gap"] == r_wedge["mechanical_gap"] > 0

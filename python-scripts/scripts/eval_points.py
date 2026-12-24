@@ -19,7 +19,8 @@ from database import save_result
 
 # Import helpers from run_opt_comsol
 sys.path.insert(0, os.path.dirname(__file__))
-from run_opt_comsol import evaluate, _make_id, _save_json
+from run_opt_comsol import evaluate, _make_id, _save_json, add_elastic_cli, elastic_cli
+from objective import record_elastic_tag
 
 _TEMPLATE = os.path.join(os.path.dirname(__file__), "..", "comsol",
                          "omc_unitcell_iso.mph")
@@ -61,7 +62,9 @@ def main():
     ap.add_argument("--study-mech", default="mech sym")
     ap.add_argument("--study-opt", default="opt TE")
     ap.add_argument("--out-json", default="results/opt_results.json")
+    add_elastic_cli(ap)
     args = ap.parse_args()
+    elastic, rxtal, etag = elastic_cli(ap, args)
 
     bounds = load_bounds()
     model = get_model(_TEMPLATE)
@@ -96,7 +99,8 @@ def main():
                            n_bands_mech=args.n_bands_mech,
                            n_bands_opt=args.n_bands_opt,
                            study_mech=args.study_mech,
-                           study_opt=args.study_opt)
+                           study_opt=args.study_opt,
+                           elastic=elastic, rxtal_deg=rxtal)
         except Exception as e:
             print(f"  [FAIL] {e}")
             continue
@@ -111,7 +115,9 @@ def main():
               f"score={rec['score']:+.4f}")
 
     print("\n=== Done ===")
-    successful = [r for r in results if r.get("status") == "success"]
+    # summary over THIS elastic model only (others are not comparable)
+    successful = [r for r in results if r.get("status") == "success"
+                  and record_elastic_tag(r) == etag]
     if successful:
         best = max(successful, key=lambda r: r["score"])
         print(f"Overall best: score={best['score']:+.4f}  "

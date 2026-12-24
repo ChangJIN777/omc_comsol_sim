@@ -81,6 +81,13 @@ def main():
     # Cross-section: rect (default) | wedge. Selects the COMSOL template and
     # the Tidy3D geometry; rect keeps only thickness-even optical modes.
     xsect = cfg.get("xsect")
+    # Hole cell only, optional: elasticity of the COMSOL mechanics, cubic
+    # (default: C11/C12/C44 of configs/materials.yaml) | iso (the template's
+    # E = 1050 GPa, nu = 0.1), and the crystal rotation about the thickness
+    # axis, 0 (beam along <100>, default) | 45 (<110>; cubic only). The rib
+    # cells refuse these keys (rotation: rib.rxtal_deg / rib2.rxtal_deg).
+    elastic = cfg.get("elastic")
+    rxtal_deg = cfg.get("rxtal_deg")
     # Optional: root of the per-run band/gap folders (absent = results/run_one).
     out_root = resolve_out_dir(cfg.get("out_dir"))
     # Optional: band-diagram PNGs next to the band files (absent = on).
@@ -102,7 +109,8 @@ def main():
                              celltype=celltype, rib_options=rib_options,
                              tidy3d_options=tidy3d_options, xsect=xsect,
                              verbose=not quiet, bands_out=bands,
-                             targets=targets)
+                             targets=targets, elastic=elastic,
+                             rxtal_deg=rxtal_deg)
 
     if not quiet:
         t0 = time.time()

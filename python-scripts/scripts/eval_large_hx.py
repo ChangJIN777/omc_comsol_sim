@@ -20,7 +20,9 @@ from comsol_client import get_model
 from database import save_result
 
 sys.path.insert(0, os.path.dirname(__file__))
-from run_opt_comsol import evaluate, _make_id, _save_json
+from run_opt_comsol import evaluate, _make_id, _save_json, add_elastic_cli, elastic_cli
+from geometry import diamond_index
+from objective import record_elastic_tag
 
 _TEMPLATE = os.path.join(os.path.dirname(__file__), "..", "comsol", "omc_unitcell_iso.mph")
 
@@ -81,7 +83,9 @@ def main():
     ap.add_argument("--no-fy", action="store_true")
     ap.add_argument("--out-json", default="results/opt_results.json")
     ap.add_argument("--max-points", type=int, default=None)
+    add_elastic_cli(ap)
     args = ap.parse_args()
+    elastic, rxtal, etag = elastic_cli(ap, args)
     compute_fy = not args.no_fy
 
     bounds = load_bounds()
@@ -102,7 +106,10 @@ def main():
     n_new = 0
     for i, u in enumerate(pts):
         g = u_to_geometry(u, bounds)
-        uid = _make_id(u)
+        # the id evaluate() gives this cell (wedge template, repo index,
+        # this elastic model): records of another elastic model are not
+        # skipped
+        uid = _make_id(g.as_dict(), "wedge", diamond_index(), None, etag)
         if uid in seen_ids:
             print(f"[{i:2d}] a={g.a*1e9:.0f} hx={g.hx*1e9:.0f} -- skip (already done)")
             continue
@@ -118,7 +125,8 @@ def main():
         try:
             rec = evaluate(model, u, g, n_k=args.n_k, n_bands_mech=args.n_bands_mech,
                            n_bands_opt=args.n_bands_opt, study_mech=args.study_mech,
-                           study_opt=args.study_opt, compute_fy=compute_fy)
+                           study_opt=args.study_opt, compute_fy=compute_fy,
+                           elastic=elastic, rxtal_deg=rxtal)
         except Exception as e:
             print(f"  [FAIL] {e}"); continue
         save_result(rec); results.append(rec); seen_ids.add(uid)
@@ -129,7 +137,8 @@ def main():
 
     print(f"\n=== Done: {n_new} new evaluations ===")
     if results:
-        top = sorted([r for r in results if r.get('status')=='success'],
+        top = sorted([r for r in results if r.get('status')=='success'
+                      and record_elastic_tag(r) == etag],   # this elastic model
                      key=lambda r: r.get('score',-999), reverse=True)[:5]
         print("Top-5:")
         for r in top:

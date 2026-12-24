@@ -2,6 +2,13 @@
 
 Usage:
     python scripts/characterize_best.py [--mph PATH] [--json PATH] [--n-k N]
+                                        [--elastic cubic|iso] [--rxtal-deg 0|45]
+
+Elasticity: the mechanical sweeps are re-solved with the elastic model of
+the chosen record (its `elastic_model`; records without one were solved with
+the isotropic template). --elastic / --rxtal-deg pick the best record OF
+THAT elastic model (run_opt_comsol.py passes its own), so a cubic run is
+never characterized with an isotropic record or the reverse.
 """
 import argparse, json, sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -10,6 +17,8 @@ import mph
 
 # Import characterization internals from the optimizer script
 from scripts.run_opt_comsol import _run_characterization
+from objective import (resolve_hole_elastic, hole_elastic_model,   # noqa: E402
+                       hole_elastic_tag, record_elastic_tag)
 
 DEFAULT_MPH  = "comsol/omc_unitcell_iso.mph"     # xsect wedge
 RECT_MPH     = "comsol/omc_unitcell.mph"         # xsect rect
@@ -44,7 +53,22 @@ def main():
                          "(dumped automatically every run) to find which "
                          "solnum is the real physical dielectric-band mode "
                          "vs. a spurious scattering-boundary artifact.")
+    ap.add_argument("--elastic", default=None, choices=("cubic", "iso"),
+                    help="only records of this elastic model are candidates "
+                         "(default: any; the chosen record's own model is "
+                         "used for the re-solve)")
+    ap.add_argument("--rxtal-deg", type=float, default=None,
+                    help="crystal rotation of --elastic cubic: 0 (default, "
+                         "beam along <100>) or 45 (<110>)")
     args = ap.parse_args()
+    want_tag = None
+    if args.elastic is not None or args.rxtal_deg is not None:
+        try:
+            el, rx = resolve_hole_elastic(args.elastic, args.rxtal_deg)
+        except ValueError as err:
+            ap.error(str(err))
+        args.elastic, args.rxtal_deg = el, rx
+        want_tag = hole_elastic_tag(hole_elastic_model(el, rx))
     if args.mph is None:
         args.mph = RECT_MPH if args.xsect == "rect" else DEFAULT_MPH
 
@@ -63,6 +87,11 @@ def main():
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
     succ = [r for r in data if r.get("status") == "success" and r.get("G_o", 0) > 0]
+    if args.elastic is not None:
+        n_all = len(succ)
+        succ = [r for r in succ if record_elastic_tag(r) == want_tag]
+        print(f"Elastic model {args.elastic} (rxtal {args.rxtal_deg:g} deg): "
+              f"{len(succ)} of {n_all} successful records")
     if not succ:
         print("No successful results found in JSON.")
         sys.exit(1)

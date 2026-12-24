@@ -63,6 +63,7 @@ STUDY_ALIASES = {"mech sym": "std1", "mech antisym": "std3",
 STUDY_LABELS = {"std1": "mech sym", "std3": "mech antisym",
                 "std2": "opt TE", "std4": "opt TM"}
 OPTICAL_STUDIES = ("std2", "std4")
+MECHANICAL_STUDIES = ("std1", "std3")
 
 # Volume integrals evaluated per mode for the optical studies:
 # (column, expression, named selection or "" for all domains).
@@ -263,6 +264,85 @@ def diamond_index_override(template, tp, studies, overrides, n, keep):
         "with build_omc_unitcell_rib (MATLAB); hole templates, run "
         "comsol/patch_hole_templates_index.m (MATLAB, patches in place). Or "
         "pass --keep-template-index to solve with the template's value.",
+        code=2)
+
+
+def repo_cubic_constants():
+    """{"C11": GPa, "C12": GPa, "C44": GPa} of configs/materials.yaml
+    (standard library only)."""
+    path = os.path.join(ROOT, "configs", "materials.yaml")
+    with open(path) as fh:
+        text = fh.read()
+    out = {}
+    for name in ("C11", "C12", "C44"):
+        m = re.search(rf"^\s*{name}:\s*([0-9.eE+-]+)", text, re.M)
+        if not m:
+            raise BatchError(f"{name} not found in {path}")
+        out[name] = float(m.group(1))
+    return out
+
+
+def template_elasticity(mph):
+    """"cubic" if the template's linear elastic material is Anisotropic,
+    "iso" if it is Isotropic, None if dmodel.xml cannot be read."""
+    try:
+        with zipfile.ZipFile(mph) as z:
+            text = z.read("dmodel.xml").decode("utf-8", "replace")
+    except Exception:
+        return None
+    kinds = set(re.findall(r'param="SolidModel" value="1\|1,\'(\w+)\'"', text))
+    if kinds == {"Anisotropic"}:
+        return "cubic"
+    if kinds == {"Isotropic"}:
+        return "iso"
+    return None
+
+
+def elasticity_note(template, tp, studies, overrides, keep):
+    """Make the mechanical studies solve the cubic diamond of
+    configs/materials.yaml, as the MPh drivers do.
+
+    A batch run can only change GLOBAL PARAMETERS. A template saved cubic
+    (the rib templates of build_omc_unitcell_rib.m: lemm1 Anisotropic, D
+    from the global parameters C11/C12/C44, rotation rxt) gets C11/C12/C44
+    of materials.yaml added to the overrides. A template saved ISOTROPIC
+    (the hole templates and the rib2 template: E = 1050 GPa, nu = 0.1) is
+    refused (exit 2) unless `keep`: the MPh drivers write the cubic tensor
+    into the loaded model at run time (comsol_client.set_cubic_elasticity),
+    which a batch run cannot do, so its bands would not be the ones the
+    pipeline records. Returns a note for the log / summary.
+    """
+    if not any(s in MECHANICAL_STUDIES for s in studies):
+        return "no mechanical study: elasticity not used"
+    kind = template_elasticity(template)
+    if kind == "cubic":
+        notes = []
+        for name, gpa in repo_cubic_constants().items():
+            if name in overrides:
+                notes.append(f"{name} = {overrides[name]} (given with -p)")
+            elif name in tp:
+                overrides[name] = f"{gpa!r}[GPa]"
+                notes.append(f"{name} = {gpa:g} GPa")
+        rxt = (overrides.get("rxt") or (tp.get("rxt") or ("0[deg]",))[0])
+        return ("cubic (template Anisotropic); " + ", ".join(notes)
+                + " (configs/materials.yaml, passed with -pname); "
+                f"rotation rxt = {rxt}")
+    if kind is None:
+        log("WARNING: the elastic model of the template could not be read "
+            "(dmodel.xml); solving with whatever it stores")
+        return "UNKNOWN (template's own material)"
+    msg = ("the template's diamond is ISOTROPIC (E = 1050 GPa, nu = 0.1 as "
+           "saved: hole and rib2 templates), but the pipeline solves the cubic "
+           "tensor of configs/materials.yaml, written in at run time by the MPh "
+           "drivers; comsol batch can only set global parameters")
+    if keep:
+        log("WARNING: " + msg + "; solving the isotropic template "
+            "(--keep-template-elasticity)")
+        return "TEMPLATE VALUE KEPT: isotropic (E = 1050 GPa, nu = 0.1)"
+    raise BatchError(
+        msg + ". Use the MPh drivers (run_one.py / run_opt_comsol.py, "
+        "`elastic: cubic`), or pass --keep-template-elasticity to solve the "
+        "isotropic template (compare with records made with `elastic: iso`).",
         code=2)
 
 
@@ -834,6 +914,10 @@ def main(argv=None):
     ap.add_argument("--keep-template-index", action="store_true",
                     help="solve an old template (no n_diamond parameter) with "
                          "the permittivity stored in it instead of refusing")
+    ap.add_argument("--keep-template-elasticity", action="store_true",
+                    help="solve the mechanical studies of a template saved "
+                         "isotropic (hole, rib2) as it is instead of refusing; "
+                         "the MPh drivers solve the cubic tensor instead")
     ap.add_argument("--allow-old-air", action="store_true",
                     help="solve the optical studies of an old rib template "
                          "(air box, no parameter air_r) instead of refusing, "
@@ -882,8 +966,11 @@ def main(argv=None):
         if unknown:
             raise BatchError(f"template has no parameter(s) {unknown}; it has "
                              f"{sorted(tp)}", 64)
-    index_note = "not solved here (--extract-only)"
+    index_note = elastic_note = "not solved here (--extract-only)"
     if not args.extract_only:
+        elastic_note = elasticity_note(template, tp, studies, overrides,
+                                       args.keep_template_elasticity)
+        log(f"elasticity: {elastic_note}")
         n_diamond = (args.n_diamond if args.n_diamond is not None
                      else repo_diamond_index())
         index_note = diamond_index_override(template, tp, studies, overrides,
@@ -1012,7 +1099,8 @@ def main(argv=None):
 
     summary = dict(template=os.path.abspath(template), comsol_root=root,
                    licence_pool=args.license, overrides=overrides,
-                   diamond_index=index_note, air_region=air_note,
+                   diamond_index=index_note, elasticity=elastic_note,
+                   air_region=air_note,
                    timings=timings, studies=summaries, licence_watch=licence)
     with open(os.path.join(outdir, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=2)

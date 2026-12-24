@@ -872,8 +872,11 @@ def test_hole_loop_fixed_t():
     prior = [dict(params=dict(p, t=t), status="success", G_o=0.3, G_m=0.2,
                   optical_center_frequency=193e12)
              for t in (fixed_t, fixed_t + 0.3e-9, fixed_t + 20e-9)]
+    # (records without elastic_model are isotropic: seed an iso run)
+    from objective import hole_elastic_model
     opt = hole.make_optimizer(2, prior_results=prior, bounds=bounds,
-                              fixed_t=fixed_t)
+                              fixed_t=fixed_t,
+                              elastic_model=hole_elastic_model("iso"))
     if opt[0] == "optuna":              # Optuna installed: 4-D space, 2 seeds
         assert len(opt[1].trials) == 2
         assert all(set(t.params) == {"u0", "u1", "u2", "u3"}
@@ -1570,6 +1573,449 @@ def test_set_cubic_elasticity_on_a_fake_model():
         raise AssertionError("failure to set the cubic tensor was silent")
 
 
+def test_set_isotropic_elasticity_undoes_cubic_on_a_fake_model():
+    import comsol_client as cc
+    m = _FakeCubicModel()
+    cc.set_cubic_elasticity(m)
+    assert m.lemm["SolidModel"] == "Anisotropic"
+    cc.set_isotropic_elasticity(m)
+    assert m.lemm["SolidModel"] == "Isotropic" and m.lemm["IsotropicOption"] == "Enu"
+    assert m.lemm["E_mat"] == m.lemm["nu_mat"] == "from_mat"
+    assert m.mats["mat1"].groups["Enu"] == {}             # material untouched
+    # no isotropic group (a template built cubic): refused, never silent
+    m2 = _FakeCubicModel()
+    del m2.mats["mat1"].groups["Enu"]
+    try:
+        cc.set_isotropic_elasticity(m2)
+    except RuntimeError as e:
+        assert "isotropic" in str(e)
+    else:
+        raise AssertionError("iso without an Enu group was accepted")
+    assert m2.lemm == {}
+
+
+def _hole_mech_run(calls, **kw):
+    """evaluate_candidate of one hole cell, surrogate optics, fake COMSOL
+    mechanics (records the kwargs of run_mechanical_comsol)."""
+    import acoustic_comsol
+    import comsol_client
+
+    def fake_mech(g, *, template=None, **mkw):
+        calls.append(dict(mkw, template=os.path.basename(template)))
+        k = np.linspace(0, 1, 5)
+        return dict(freqs_hz=np.column_stack([5e9 + 0 * k, 9e9 + 0 * k]),
+                    k_frac=k, a=g.a)
+
+    real = (acoustic_comsol.run_mechanical_comsol, comsol_client.template_path)
+    acoustic_comsol.run_mechanical_comsol = fake_mech
+    comsol_client.template_path = (
+        lambda celltype="hole", xsect="rect", must_exist=False:
+        os.path.join("comsol", comsol_client.TEMPLATES[celltype, xsect]))
+    try:
+        return evaluate_candidate([0.5, 0.6, 0.5, 0.6, 0.5],
+                                  optical_backend="surrogate", **kw)
+    finally:
+        acoustic_comsol.run_mechanical_comsol, comsol_client.template_path = real
+
+
+def test_hole_mechanics_is_cubic_by_default_with_its_own_id():
+    import objective as O
+    u = [0.5, 0.6, 0.5, 0.6, 0.5]
+    calls = []
+    cubic = _hole_mech_run(calls, mech_backend="comsol")
+    assert cubic["status"] == "success", cubic
+    assert calls[-1] == dict(rxtal_deg=0.0, elastic="cubic",
+                             template="omc_unitcell.mph")
+    em = cubic["elastic_model"]
+    assert em["kind"] == "cubic" and em["rxtal_deg"] == 0.0
+    assert (em["C11_GPa"], em["C12_GPa"], em["C44_GPa"],
+            em["density_kg_m3"]) == (1076.0, 125.0, 577.0, 3515.0)
+    assert cubic["rxtal_deg"] == 0.0
+    # iso: the old physics and the old id (= every record made before)
+    iso = _hole_mech_run(calls, mech_backend="comsol", elastic="iso")
+    assert calls[-1]["elastic"] == "iso" and calls[-1]["rxtal_deg"] == 0.0
+    legacy = O._hash_u(u, ("surrogate", "comsol",
+                           O.physics_id_tag("surrogate", "rect")))
+    assert iso["id"] == legacy != cubic["id"]
+    assert iso["elastic_model"]["kind"] == "iso"
+    assert iso["elastic_model"]["E_GPa"] == 1050.0 and iso["elastic_model"]["nu"] == 0.1
+    # rotation: 45 has its own id, 90 is 0
+    r45 = _hole_mech_run(calls, mech_backend="comsol", rxtal_deg=45)
+    assert calls[-1] == dict(rxtal_deg=45.0, elastic="cubic",
+                             template="omc_unitcell.mph")
+    r90 = _hole_mech_run(calls, mech_backend="comsol", rxtal_deg=90)
+    assert r45["id"] not in (cubic["id"], iso["id"]) and r90["id"] == cubic["id"]
+    assert r45["elastic_model"]["rxtal_deg"] == r45["rxtal_deg"] == 45.0
+    # no COMSOL mechanics: nothing recorded, id unchanged
+    stub = evaluate_candidate(u, optical_backend="surrogate",
+                              mech_backend="surrogate_stub")
+    assert stub["elastic_model"] is None and stub["rxtal_deg"] is None
+    assert stub["id"] == O._hash_u(u, ("surrogate", "surrogate_stub",
+                                       O.physics_id_tag("surrogate", "rect")))
+    # bad requests fail before any solve
+    n = len(calls)
+    for bad in (dict(elastic="ortho"), dict(elastic="iso", rxtal_deg=45),
+                dict(rxtal_deg=30)):
+        try:
+            _hole_mech_run(calls, mech_backend="comsol", **bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted {bad}")
+    assert len(calls) == n
+    for kw in (dict(elastic="cubic"), dict(rxtal_deg=0)):
+        try:
+            evaluate_candidate([0.4, 0.55, 0.36, 0.22], celltype="rib",
+                               optical_backend="none",
+                               mech_backend="surrogate_stub", **kw)
+        except ValueError as e:
+            assert "hole-cell" in str(e)
+        else:
+            raise AssertionError(f"rib accepted the hole key {kw}")
+
+
+def test_hole_cache_never_returns_iso_for_cubic():
+    calls, cache = [], {}
+    iso = _hole_mech_run(calls, mech_backend="comsol", elastic="iso", cache=cache)
+    cubic = _hole_mech_run(calls, mech_backend="comsol", cache=cache)
+    assert len(calls) == 2 and [c["elastic"] for c in calls] == ["iso", "cubic"]
+    assert cubic is not iso and cubic["elastic_model"]["kind"] == "cubic"
+    again = _hole_mech_run(calls, mech_backend="comsol", cache=cache)
+    assert again is cubic and len(calls) == 2            # cached, not re-solved
+    assert set(cache) == {iso["id"], cubic["id"]}
+
+
+def test_hole_tidy3d_folder_is_the_optics_id():
+    # a cubic run reuses the Tidy3D download of the same cell (no new charge)
+    import optical_tidy3d as ot
+    import bandgap
+    seen = []
+
+    def fake_run(g, *, celltype, eval_id, **kw):
+        seen.append(eval_id)
+        gp = bandgap.Gap(180e12, 220e12, 200e12, 40e12, 0.2, 0, True)
+        return dict(gap=gp, k_frac=[1.0], freqs_hz=[[180e12, 220e12]],
+                    record=dict(optical_tidy3d_detail={}))
+    real = ot.run_optical_tidy3d
+    ot.run_optical_tidy3d = fake_run
+    try:
+        calls = []
+        import acoustic_comsol
+        import comsol_client
+        rm, rt = acoustic_comsol.run_mechanical_comsol, comsol_client.template_path
+
+        def fake_mech(g, **kw):
+            k = np.linspace(0, 1, 5)
+            calls.append(kw.get("elastic"))
+            return dict(freqs_hz=np.column_stack([5e9 + 0 * k, 9e9 + 0 * k]),
+                        k_frac=k, a=g.a)
+        acoustic_comsol.run_mechanical_comsol = fake_mech
+        comsol_client.template_path = lambda *a, **k: "comsol/omc_unitcell.mph"
+        try:
+            recs = [evaluate_candidate([0.5, 0.6, 0.5, 0.6, 0.5],
+                                       optical_backend="tidy3d",
+                                       mech_backend="comsol", elastic=e)
+                    for e in ("iso", "cubic")]
+        finally:
+            acoustic_comsol.run_mechanical_comsol, comsol_client.template_path = rm, rt
+    finally:
+        ot.run_optical_tidy3d = real
+    assert calls == ["iso", "cubic"], [r.get("error") for r in recs]
+    assert seen == [recs[0]["id"], recs[0]["id"]] and recs[1]["id"] != recs[0]["id"]
+
+
+def test_hole_run_configs_default_to_cubic_100():
+    import yaml
+    from objective import resolve_hole_elastic
+    root = os.path.join(os.path.dirname(__file__), "..", "configs")
+    for name in ("run_one", "run_one_tidy3d", "run_loop"):
+        with open(os.path.join(root, name + ".yaml"), encoding="utf-8") as fh:
+            cfg = yaml.safe_load(fh)
+        assert "celltype" not in cfg, name                 # hole configs
+        assert (cfg["elastic"], cfg["rxtal_deg"]) == ("cubic", 0), name
+    assert resolve_hole_elastic() == ("cubic", 0.0)
+    assert resolve_hole_elastic("iso", 0) == ("iso", 0.0)
+
+
+def test_hole_templates_frame_and_saved_material():
+    """The hole templates as the cubic override assumes them: thickness x,
+    width y, beam z (so the rib rotation about x applies), material mat1
+    'Diamond (100)' with the isotropic E / nu of HOLE_TEMPLATE_ISO, and
+    lemm1 of the 'solid' interface. Read from dmodel.xml, no COMSOL; a
+    template that is not on disk (.mph files are not committed) is skipped."""
+    import re
+    import zipfile
+    import comsol_client as cc
+    from objective import HOLE_TEMPLATE_ISO
+    for xs in ("rect", "wedge"):
+        path = os.path.join(cc._COMSOL_DIR, cc.TEMPLATES["hole", xs])
+        if not os.path.exists(path):
+            print(f"  (skipped: {os.path.basename(path)} not on disk)")
+            continue
+        x = zipfile.ZipFile(path).read("dmodel.xml").decode("utf-8", "replace")
+        sizes = re.findall(r'feature/blk1"\)\) m\(s\("set"\)\) s\("size"\) '
+                           r'sa\(s\("(\w+)"\),s\("(\w+)"\),s\("(\w+)"\)\)', x)
+        assert sizes[-1] == ("t", "w", "a"), sizes[-1]     # (x, y, z)
+        cyl = re.findall(r'feature/cyl1"\)\) m\(s\("set"\)\) s\("axistype"\) '
+                         r's\("(\w)"\)', x)
+        assert cyl[-1] == "x"                               # holes through t
+        assert "param=\"kFloquet\" value=\"3|1,'0'|1,'0'|1,'kF'\"" in x
+        assert re.search(r'tag="mat1" name="Diamond \(100\)"', x)
+        assert "param=\"E\" value=\"1|1,'105e10[Pa]'\"" in x
+        assert "param=\"nu\" value=\"1|1,'0.1'\"" in x
+        assert HOLE_TEMPLATE_ISO == dict(E_GPa=1050.0, nu=0.1, density_kg_m3=3515.0)
+        assert "param=\"density\" value=\"1|1,'3515[kg/m^3]'\"" in x
+        assert re.search(r'tag="solid"', x) and re.search(r'tag="lemm1"', x)
+        assert "param=\"SolidModel\" value=\"1|1,'Isotropic'\"" in x
+
+
+
+
+def test_set_elasticity_on_a_fake_model():
+    import comsol_client as cc
+    m = _FakeCubicModel()
+    assert cc.set_elasticity(m, "cubic", 45) == 45.0
+    assert m.lemm["SolidModel"] == "Anisotropic" and m.params["rxt"] == "45[deg]"
+    assert cc.set_elasticity(m, "iso", 0) == 0.0          # shared model: undone
+    assert m.lemm["SolidModel"] == "Isotropic" and m.params["rxt"] == "0[deg]"
+    m2 = _FakeCubicModel()
+    assert cc.set_elasticity(m2, None, 0) == 0.0 and m2.lemm == {}
+    for bad in (("ortho", 0), ("cubic", 30)):
+        try:
+            cc.set_elasticity(_FakeCubicModel(), *bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"set_elasticity accepted {bad}")
+
+def _hole_loop():
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import matplotlib
+    matplotlib.use("Agg")
+    import run_opt_comsol
+    return run_opt_comsol
+
+
+def _old_loop_id(params, xsect, index):
+    """run_opt_comsol._make_id as it was before the elastic tag (iso ids
+    must stay byte-for-byte these)."""
+    import hashlib
+    key = {k: round(v * 1e9, 2) for k, v in sorted(params.items())}
+    if xsect is not None and xsect != "wedge":
+        key["xsect"] = xsect
+    if index is not None and abs(index - 2.40) > 1e-9:
+        key["n_diamond"] = round(float(index), 6)
+    key = json.dumps(key, sort_keys=True)
+    return "opt_" + hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def test_hole_loop_and_run_one_solve_and_tag_the_same_elastic_model():
+    from unittest import mock
+    import objective as O
+    from geometry import diamond_index
+    loop = _hole_loop()
+    u = [0.5, 0.6, 0.5, 0.6, 0.5]
+    g = u_to_geometry(u)
+    n = diamond_index()
+    order = []
+
+    def fake_opt_sweep(model, g_, study, n_k, n_bands, min_THz=10.0,
+                       z_family=None, thickness=None, info=None):
+        order.append("opt")
+        return np.array([1.0]), np.array([[170e12, 215e12]])
+
+    def fake_mech_sweep(model, g_, study, n_k, n_bands, compute_fy=True):
+        order.append("mech")
+        k = np.linspace(0, 1, 3)
+        f = np.column_stack([5e9 + 0 * k, 9e9 + 0 * k])
+        return k, f, np.ones_like(f)
+
+    real = (loop._opt_sweep, loop._mech_sweep, loop.set_elasticity)
+    loop._opt_sweep, loop._mech_sweep = fake_opt_sweep, fake_mech_sweep
+    loop.set_elasticity = lambda m, e, r: order.append(("elastic", e, r))
+    try:
+        for elastic, rxtal in (("cubic", 0), ("cubic", 45), ("iso", 0)):
+            order.clear()
+            rl = loop.evaluate(mock.MagicMock(), u, g, n_k=3, n_bands_mech=2,
+                               n_bands_opt=2, study_mech="mech sym",
+                               study_opt="opt TE", xsect="rect",
+                               elastic=elastic, rxtal_deg=rxtal)
+            ro = _hole_mech_run([], mech_backend="comsol", elastic=elastic,
+                                rxtal_deg=rxtal)
+            # set on every evaluation, right before the mechanical sweep
+            assert order[:2] == [("elastic", elastic, float(rxtal)), "mech"], order
+            assert rl["elastic_model"] == ro["elastic_model"], (elastic, rxtal)
+            assert rl["rxtal_deg"] == ro["rxtal_deg"] == float(rxtal)
+            tag = O.record_elastic_tag(rl)
+            assert tag == O.record_elastic_tag(ro)
+            assert rl["id"] == loop._make_id(g.as_dict(), "rect", n, None, tag)
+            if elastic == "iso":
+                assert tag is None
+                assert rl["id"] == _old_loop_id(g.as_dict(), "rect", n)
+            else:
+                assert tag.startswith("elastic=cubic:1076/125/577/3515")
+                assert rl["id"] != _old_loop_id(g.as_dict(), "rect", n)
+        # the default is cubic at 0 deg, and the eval_* scripts' dedup id
+        # (wedge template, repo index) is the one evaluate() gives
+        rd = loop.evaluate(mock.MagicMock(), u, g, n_k=3, n_bands_mech=2,
+                           n_bands_opt=2, study_mech="mech sym",
+                           study_opt="opt TE")
+        etag = O.hole_elastic_tag(O.hole_elastic_model("cubic", 0.0))
+        assert rd["elastic_model"]["kind"] == "cubic" and rd["rxtal_deg"] == 0.0
+        assert rd["id"] == loop._make_id(g.as_dict(), "wedge", n, None, etag)
+        for bad in (dict(elastic="iso", rxtal_deg=45), dict(rxtal_deg=30),
+                    dict(elastic="ortho")):
+            try:
+                loop.evaluate(mock.MagicMock(), u, g, n_k=3, n_bands_mech=2,
+                              n_bands_opt=2, study_mech="mech sym",
+                              study_opt="opt TE", **bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"evaluate accepted {bad}")
+    finally:
+        loop._opt_sweep, loop._mech_sweep, loop.set_elasticity = real
+
+
+def test_hole_loop_warm_start_uses_one_elastic_model():
+    import objective as O
+    from geometry import load_bounds
+    loop = _hole_loop()
+    iso, cub0 = O.hole_elastic_model("iso"), O.hole_elastic_model("cubic", 0)
+    cub45 = O.hole_elastic_model("cubic", 45)
+    other = O.hole_elastic_model("cubic", 0, dict(C11_GPa=1000, C12_GPa=125,
+                                                  C44_GPa=577,
+                                                  density_kg_m3=3515))
+    p = dict(a=600e-9, w=700e-9, t=250e-9, hx=150e-9, hy=200e-9)
+    prior = [dict(params=dict(p, a=p["a"] + i * 1e-9), status="success",
+                  G_o=0.3, G_m=0.2, optical_center_frequency=193e12, **extra)
+             for i, extra in enumerate([{}, dict(elastic_model=iso),
+                                        dict(elastic_model=cub0),
+                                        dict(elastic_model=cub45),
+                                        dict(elastic_model=other)])]
+    for em, n in ((None, 1), (cub0, 1), (iso, 2), (cub45, 1), (other, 1)):
+        opt = loop.make_optimizer(2, prior_results=prior, bounds=load_bounds(),
+                                  elastic_model=em)
+        if opt[0] != "optuna":
+            print("  (skipped: optuna not installed)")
+            return
+        assert len(opt[1].trials) == n, (em and em["kind"], len(opt[1].trials))
+    # what was seeded under the default is the cubic 0 deg record
+    opt = loop.make_optimizer(2, prior_results=prior, bounds=load_bounds())
+    from geometry import phys_to_u
+    assert abs(opt[1].trials[0].params["u0"]
+               - phys_to_u(prior[2]["params"])[0]) < 1e-12
+
+
+def test_hole_loop_refuses_a_bad_elastic_config_before_comsol():
+    import subprocess
+    import yaml
+    script = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                          "run_opt_comsol.py")
+    with open(os.path.join(os.path.dirname(__file__), "..", "configs",
+                           "run_opt_comsol.yaml"), encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh)
+    assert (cfg["elastic"], cfg["rxtal_deg"]) == ("cubic", 0)
+    for bad in (dict(elastic="iso", rxtal_deg=45), dict(elastic="ortho"),
+                dict(rxtal_deg=30)):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cfg.yaml")
+            with open(path, "w", encoding="utf-8") as fh:
+                yaml.safe_dump(dict(cfg, optical="comsol", **bad), fh)
+            proc = subprocess.run([sys.executable, script, "--config", path],
+                                  capture_output=True, text=True)
+        assert proc.returncode == 2 and "elastic / rxtal_deg" in proc.stdout, (
+            bad, proc.returncode, proc.stdout[-300:], proc.stderr[-300:])
+
+
+def test_record_hole_elastic_for_re_solves():
+    import objective as O
+    em45 = O.hole_elastic_model("cubic", 45)
+    assert O.record_hole_elastic(dict(elastic_model=em45)) == ("cubic", 45.0)
+    assert O.record_hole_elastic(dict(elastic_model=O.hole_elastic_model("iso"))) \
+        == ("iso", 0.0)
+    assert O.record_hole_elastic({}) == ("iso", 0.0)          # legacy record
+    assert O.record_hole_elastic({}, ("cubic", 0)) == ("cubic", 0.0)
+    # the record wins over the fallback
+    assert O.record_hole_elastic(dict(elastic_model=em45), ("iso", 0)) \
+        == ("cubic", 45.0)
+    assert O.record_elastic_tag({}) is None
+    assert O.record_elastic_tag(dict(elastic_model=em45)).endswith("|rxtal=45")
+
+
+def test_eval_t_sweep_ids_keep_the_old_form_for_iso():
+    import hashlib
+    _hole_loop()
+    import eval_t_sweep as ts
+    old = "ts_" + hashlib.sha1(json.dumps(
+        [900.0, 850.0, 315.0, 250.0, 220, "t_sweep"]).encode()).hexdigest()[:12]
+    assert ts._make_id_phys(900.0, 850.0, 315.0, 250.0, 220) == old
+    assert ts._make_id_phys(900.0, 850.0, 315.0, 250.0, 220, None) == old
+    assert ts._make_id_phys(900.0, 850.0, 315.0, 250.0, 220, "elastic=cubic:x") != old
+
+
+def test_comsol_batch_refuses_isotropic_mechanics():
+    import zipfile
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import comsol_batch as cb
+
+    def mph(path, solid_model):
+        with zipfile.ZipFile(path, "w") as z:
+            if solid_model:
+                z.writestr("dmodel.xml", '<x><param T="33" param="SolidModel" '
+                           "value=\"1|1,'%s'\"></param></x>" % solid_model)
+        return path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        iso = mph(os.path.join(tmp, "iso.mph"), "Isotropic")
+        cub = mph(os.path.join(tmp, "cub.mph"), "Anisotropic")
+        unk = mph(os.path.join(tmp, "unk.mph"), None)
+        assert cb.template_elasticity(iso) == "iso"
+        assert cb.template_elasticity(cub) == "cubic"
+        assert cb.template_elasticity(unk) is None
+        try:
+            cb.elasticity_note(iso, {}, ["std1"], {}, False)
+        except cb.BatchError as e:
+            assert e.code == 2 and "--keep-template-elasticity" in str(e)
+        else:
+            raise AssertionError("isotropic mechanics accepted")
+        from unittest import mock
+        with mock.patch("sys.stderr"):
+            assert cb.elasticity_note(iso, {}, ["std1"], {}, True).startswith(
+                "TEMPLATE VALUE KEPT")
+            assert cb.elasticity_note(unk, {}, ["std3"], {}, False).startswith(
+                "UNKNOWN")
+        assert "not used" in cb.elasticity_note(iso, {}, ["std2", "std4"], {}, False)
+        over = {}
+        tp = {"C11": ("1076[GPa]", 1.076e12), "C12": ("125[GPa]", 1.25e11),
+              "C44": ("577[GPa]", 5.77e11), "rxt": ("0[deg]", 0.0)}
+        note = cb.elasticity_note(cub, tp, ["std1"], over, False)
+        assert over == {"C11": "1076.0[GPa]", "C12": "125.0[GPa]",
+                        "C44": "577.0[GPa]"} and note.startswith("cubic")
+        over = {"C11": "1000[GPa]"}
+        cb.elasticity_note(cub, tp, ["std1"], over, False)
+        assert over["C11"] == "1000[GPa]"                     # -p wins
+    assert cb.repo_cubic_constants() == dict(C11=1076.0, C12=125.0, C44=577.0)
+    # the shipped templates, when on disk: hole + rib2 refused, rib passes
+    for name, kind in (("omc_unitcell.mph", "iso"), ("omc_unitcell_iso.mph", "iso"),
+                       ("omc_unitcell_rib.mph", "cubic"),
+                       ("omc_unitcell_rib2.mph", "iso")):
+        path = os.path.join(cb.ROOT, "comsol", name)
+        if os.path.exists(path):
+            assert cb.template_elasticity(path) == kind, name
+
+
+def test_plot_mech_bands_labels_the_elastic_model():
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import plot_mech_bands as pmb
+    import objective as O
+    assert pmb.elastic_text({}, "hole").startswith("isotropic")
+    assert pmb.elastic_text(dict(rxtal_deg=45), "rib") == "cubic (template), rxtal 45 deg"
+    t = pmb.elastic_text(dict(elastic_model=O.hole_elastic_model("cubic", 45)), "hole")
+    assert t == "cubic 1076/125/577 GPa, rxtal 45 deg"
+    assert "elastic" in pmb.INDEX_COLS
+
+
 def test_run_mechanical_comsol_sets_cubic_before_rotation():
     import acoustic_comsol as ac
     order = []
@@ -1601,14 +2047,49 @@ def test_run_mechanical_comsol_sets_cubic_before_rotation():
         assert np.allclose(d["freqs_hz"], [[7e9, 8e9], [7e9, 8e9]])
         order.clear()
         ac.run_mechanical_comsol(_rib2(), n_k=2, n_bands=2, template=__file__)
-        assert ("cubic",) not in order                  # hole / rib: unchanged
+        assert ("cubic",) not in order                  # None: template's own
         try:
             ac.run_mechanical_comsol(_rib2(), n_k=2, template=__file__,
-                                     elastic="iso")
+                                     elastic="ortho")
         except ValueError:
             pass
         else:
-            raise AssertionError("elastic='iso' accepted")
+            raise AssertionError("elastic='ortho' accepted")
+    finally:
+        for n, v in zip(names, real):
+            setattr(ac, n, v)
+
+
+def test_run_mechanical_comsol_iso_restores_the_template_material():
+    import acoustic_comsol as ac
+    order = []
+
+    class M:
+        def parameter(self, name, value):
+            order.append(("param", name))
+
+        def solve(self, study):
+            order.append(("solve", study))
+
+        def datasets(self):
+            return ["mech sym//Solution 1"]
+
+        def evaluate(self, expr, dataset=None):
+            return np.array([9e9, 7e9, 8e9])
+    names = ("_HAVE_MPH", "_get_model", "_set_geometry", "_set_cubic_elasticity",
+             "_set_isotropic_elasticity", "_set_crystal_rotation")
+    real = [getattr(ac, n) for n in names]
+    ac._HAVE_MPH = True
+    ac._get_model = lambda t: M()
+    ac._set_geometry = lambda model, g: order.append(("geometry",))
+    ac._set_cubic_elasticity = lambda model: order.append(("cubic",))
+    ac._set_isotropic_elasticity = lambda model: order.append(("iso",))
+    ac._set_crystal_rotation = lambda model, r: order.append(("rxt", r))
+    try:
+        ac.run_mechanical_comsol(_rib2(), n_k=2, n_bands=2, template=__file__,
+                                 elastic="iso")
+        assert order[:3] == [("geometry",), ("iso",), ("rxt", 0.0)]
+        assert ("cubic",) not in order
     finally:
         for n, v in zip(names, real):
             setattr(ac, n, v)
@@ -1786,6 +2267,21 @@ if __name__ == "__main__":
     test_rib2_database_and_template_identity()
     test_set_cubic_elasticity_on_a_fake_model()
     test_run_mechanical_comsol_sets_cubic_before_rotation()
+    test_run_mechanical_comsol_iso_restores_the_template_material()
+    test_set_isotropic_elasticity_undoes_cubic_on_a_fake_model()
+    test_hole_mechanics_is_cubic_by_default_with_its_own_id()
+    test_hole_cache_never_returns_iso_for_cubic()
+    test_hole_tidy3d_folder_is_the_optics_id()
+    test_hole_run_configs_default_to_cubic_100()
+    test_hole_templates_frame_and_saved_material()
+    test_set_elasticity_on_a_fake_model()
+    test_hole_loop_and_run_one_solve_and_tag_the_same_elastic_model()
+    test_hole_loop_warm_start_uses_one_elastic_model()
+    test_hole_loop_refuses_a_bad_elastic_config_before_comsol()
+    test_record_hole_elastic_for_re_solves()
+    test_eval_t_sweep_ids_keep_the_old_form_for_iso()
+    test_comsol_batch_refuses_isotropic_mechanics()
+    test_plot_mech_bands_labels_the_elastic_model()
     test_rib2_loop_helpers_and_stub_run()
     test_run_opt_comsol_rejects_unknown_celltype_and_rib2_optics()
     test_run_one_rib2_stub_and_override()

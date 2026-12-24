@@ -25,13 +25,28 @@ COMSOL too rather than only MPB.
    by drafting the block faces. Keep these parametric.
 
 ## 3. Material
-Diamond: density 3515[kg/m^3]; for accuracy use the anisotropic elasticity
-matrix (cubic): C11=1076[GPa], C12=125[GPa], C44=577[GPa]. Set the material
-coordinate system so the beam axis z maps to your chosen crystal axis
-(<100> to start). For optics set n = 2.386 (relative permittivity 5.693). The
-shipped templates still store 5.76 (n = 2.40); the Python drivers overwrite it
-with the value of `configs/materials.yaml` before every optical solve
-(`comsol_client.set_diamond_index`), so they need no rebuild.
+Diamond: density 3515[kg/m^3]. The shipped hole templates
+(`omc_unitcell.mph`, `omc_unitcell_iso.mph`) are saved with an ISOTROPIC
+diamond (material `mat1` "Diamond (100)", group "Young's modulus and
+Poisson's ratio": E = 1050[GPa], nu = 0.1; Linear Elastic Material `lemm1`
+Isotropic). The Python pipeline replaces it at run time, before every
+mechanical solve, with the cubic tensor of `configs/materials.yaml`
+(C11=1076[GPa], C12=125[GPa], C44=577[GPa]; `comsol_client.set_cubic_elasticity`:
+global parameters C11/C12/C44/rxt/Cani/dCrot/gCrot, an "Anisotropic, Voigt
+notation" group on the diamond material, `lemm1` Anisotropic / from material),
+so a rebuilt template needs no anisotropic material of its own. The model
+frame is thickness x, width y, beam z, and the model axes are the cube axes
+(beam along <100>); the run config's `rxtal_deg: 45` rotates the crystal
+about x (beam along <110>). Keep the material label starting with "Diamond"
+and the tags `solid` / `lemm1`: the pipeline finds them by these names.
+`elastic: iso` in the run config keeps the template's isotropic material.
+This holds for `run_one.py`, `run_loop.py` and `run_opt_comsol.py`.
+`comsol_batch.py` can only set global parameters, so it refuses the
+mechanical studies of these isotropic templates unless
+`--keep-template-elasticity`.
+For optics set n = 2.386 (relative permittivity 5.693); the Python drivers
+write the value of `configs/materials.yaml` before every optical solve
+(`comsol_client.set_diamond_index`), whatever the template stores.
 
 ## 4. Mechanical study  ("Study 1")
 - Physics: **Solid Mechanics**.

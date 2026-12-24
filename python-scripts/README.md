@@ -101,7 +101,14 @@ build_omc_unitcell_rib();      % writes comsol/omc_unitcell_rib.mph
   acts on mechanics only. It is saved in every record as `rxtal_deg` and is
   part of the candidate id only when nonzero, so existing ids are unchanged.
   A template built before `rxt` is refused for 45 (delete and rebuild). The
-  hole templates are isotropic.
+  hole templates are saved isotropic (E = 1050 GPa, nu = 0.1), but the hole
+  cell now solves the same cubic tensor by default, written in at run time
+  (`comsol_client.set_cubic_elasticity`, as rib2), in `run_one.py`,
+  `run_loop.py` and `run_opt_comsol.py` alike; their configs take top-level
+  `elastic: cubic | iso` and `rxtal_deg: 0 | 45` (the eval_* scripts and
+  `characterize_best.py`: `--elastic` / `--rxtal-deg`), recorded as
+  `elastic_model` / `rxtal_deg`. `iso` keeps the old physics and ids; warm
+  starts use records of the run's elastic model only.
 - **Studies:** `mech sym`, `mech antisym`, `opt TE` and `opt TM`.
 
 The MATLAB driver `comsol/omc_mechanical_livelink_rib.m` gives a reference band

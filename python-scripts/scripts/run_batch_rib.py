@@ -117,17 +117,19 @@ def _check_u(u, celltype, where):
 def build_queue(cfg, base):
     """Resolve the config into a list of fully specified items.
 
-    Top-level celltype / optical / mech / rib / xsect / tidy3d are the
-    defaults of every item.
+    Top-level celltype / optical / mech / rib / xsect / tidy3d / elastic /
+    rxtal_deg are the defaults of every item (elastic and rxtal_deg: hole
+    cell only, as in run_one.py; a rib item refuses them).
     A queue entry is
       [u...]                           a u vector with the defaults
       {u: [...], optical: ..., mech: ..., celltype: ..., rib: {...},
-       xsect: ..., tidy3d: {...}}      a u vector with its own overrides
+       xsect: ..., tidy3d: {...}, elastic: ..., rxtal_deg: ...}
+                                       a u vector with its own overrides
                                        (rib: and tidy3d: are merged over the
                                        default sections)
       {config: path}                   a run_one-style config (its own u,
                                        celltype, optical, mech, rib, xsect,
-                                       tidy3d)
+                                       tidy3d, elastic, rxtal_deg)
     As in run_one.py: xsect is rect (default) | wedge, and the tidy3d section
     is used by optical: tidy3d only (cloud opt-in and credit budget; one
     budget for the whole queue).
@@ -137,7 +139,8 @@ def build_queue(cfg, base):
     defaults = dict(celltype=cfg.get("celltype", "hole"),
                     optical=cfg.get("optical"), mech=cfg.get("mech"),
                     rib=cfg.get("rib") or {}, xsect=cfg.get("xsect"),
-                    tidy3d=cfg.get("tidy3d") or {})
+                    tidy3d=cfg.get("tidy3d") or {},
+                    elastic=cfg.get("elastic"), rxtal_deg=cfg.get("rxtal_deg"))
     entries = [(f"queue[{i}]", e) for i, e in enumerate(cfg.get("queue") or [])]
     if cfg.get("queue_csv"):
         path = _find(cfg["queue_csv"], base)
@@ -153,17 +156,21 @@ def build_queue(cfg, base):
                         optical=one["optical"], mech=one["mech"],
                         rib=one.get("rib") or {}, u=one["u"],
                         xsect=one.get("xsect"),
-                        tidy3d=one.get("tidy3d") or {})
+                        tidy3d=one.get("tidy3d") or {},
+                        elastic=one.get("elastic"),
+                        rxtal_deg=one.get("rxtal_deg"))
             where = f"{where} ({os.path.basename(path)})"
         elif isinstance(e, dict):
             if "u" not in e:
                 raise ValueError(f"{where}: needs `u` or `config`")
             unknown = set(e) - {"u", "celltype", "optical", "mech", "rib",
-                                "label", "xsect", "tidy3d"}
+                                "label", "xsect", "tidy3d", "elastic",
+                                "rxtal_deg"}
             if unknown:
                 raise ValueError(f"{where}: unknown key(s) {sorted(unknown)}")
             item = dict(defaults, **{k: e[k] for k in ("celltype", "optical",
-                                                       "mech", "xsect")
+                                                       "mech", "xsect",
+                                                       "elastic", "rxtal_deg")
                                      if k in e})
             item["rib"] = dict(defaults["rib"], **(e.get("rib") or {}))
             item["tidy3d"] = dict(defaults["tidy3d"], **(e.get("tidy3d") or {}))
@@ -187,6 +194,14 @@ def build_queue(cfg, base):
             if "rxtal_deg" in item["rib"]:     # 0 or 45 (mod 90) only
                 from geometry import resolve_rxtal
                 resolve_rxtal(item["rib"]["rxtal_deg"])
+            if item["celltype"] == "hole":     # cubic | iso, 0 | 45
+                from objective import resolve_hole_elastic
+                resolve_hole_elastic(item.get("elastic"), item.get("rxtal_deg"))
+            elif (item.get("elastic") is not None
+                  or item.get("rxtal_deg") is not None):
+                raise ValueError("elastic / rxtal_deg are hole-cell keys; "
+                                 f"celltype {item['celltype']!r} is always "
+                                 "cubic (rotation: rib.rxtal_deg)")
             if item["optical"] == "tidy3d":
                 from optical_tidy3d import Tidy3DOptions
                 Tidy3DOptions.from_config(item["tidy3d"])
@@ -254,7 +269,9 @@ def main(argv=None):
                                      celltype=it["celltype"],
                                      rib_options=it["rib"] or None,
                                      tidy3d_options=it["tidy3d"] or None,
-                                     xsect=it["xsect"], verbose=not quiet)
+                                     xsect=it["xsect"], verbose=not quiet,
+                                     elastic=it.get("elastic"),
+                                     rxtal_deg=it.get("rxtal_deg"))
             save_result(rec, db_path(it["celltype"]))      # every item, as run_one.py
             if keeper is not None:
                 keeper.update(rec)                         # after it is saved

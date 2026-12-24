@@ -1146,13 +1146,20 @@ def test_hole_comsol_loop_tidy3d_ids_and_stop():
     def refuse(g_, **kw):
         raise ot.Tidy3DNotRun("cloud_not_allowed", "no cloud", {})
 
+    elastic_calls = []
+    orig_el = loop.set_elasticity
     try:
         ot.run_optical_tidy3d, loop._mech_sweep = fake_t3d, fake_mech
+        loop.set_elasticity = lambda m, e, r: elastic_calls.append((e, r))
+        # elastic: iso keeps the ids this loop always wrote
         rec = loop.evaluate(FakeModel(), [0.5] * 5, g, n_k=7, n_bands_mech=8,
                             n_bands_opt=6, study_mech="mech sym",
                             study_opt="opt TE", xsect="rect", optical="tidy3d",
-                            tidy3d_options={}, tidy3d_tag=tag, index=2.386)
+                            tidy3d_options={}, tidy3d_tag=tag, index=2.386,
+                            elastic="iso")
         assert rec["id"] == loop._make_id(p, "rect", 2.386, tag)
+        assert elastic_calls == [("iso", 0.0)]
+        assert rec["elastic_model"]["kind"] == "iso" and rec["rxtal_deg"] == 0.0
         assert rec["optical_engine"] == rec["optical_backend"] == "tidy3d"
         assert rec["status"] == "success" and rec["G_o"] > 0.2
         assert rec["optical_tidy3d_detail"]["engine"] == "tidy3d"
@@ -1179,6 +1186,18 @@ def test_hole_comsol_loop_tidy3d_ids_and_stop():
             gap_value=seen["gap_value"])
         assert gx.found and abs(gx.f_center - 130e12) < 1
 
+        # cubic (the default): its own id, Tidy3D folder = the optics-only id
+        from objective import hole_elastic_model, hole_elastic_tag
+        seen.clear()
+        rc = loop.evaluate(FakeModel(), [0.5] * 5, g, n_k=7, n_bands_mech=8,
+                           n_bands_opt=6, study_mech="mech sym",
+                           study_opt="opt TE", xsect="rect", optical="tidy3d",
+                           tidy3d_options={}, tidy3d_tag=tag, index=2.386)
+        etag = hole_elastic_tag(hole_elastic_model("cubic", 0.0))
+        assert rc["id"] == loop._make_id(p, "rect", 2.386, tag, etag) != rec["id"]
+        assert seen["eval_id"] == rec["id"]
+        assert elastic_calls[-1] == ("cubic", 0.0)
+
         ot.run_optical_tidy3d = refuse
         model = FakeModel()
         try:
@@ -1190,17 +1209,22 @@ def test_hole_comsol_loop_tidy3d_ids_and_stop():
         except ot.Tidy3DNotRun as err:
             assert err.tidy3d_stop == "cloud_not_allowed"
         assert model.calls == []        # COMSOL never touched
+        assert len(elastic_calls) == 2  # nor its elasticity
     finally:
         ot.run_optical_tidy3d, loop._mech_sweep = orig
+        loop.set_elasticity = orig_el
 
     # warm start: only records of the same optics engine seed the optimizer
     prior = [dict(params=p, status="success", G_o=0.3, G_m=0.2,
                   optical_center_frequency=193e12, optical_engine=e)
              for e in ("comsol", None, "tidy3d")]
     from geometry import load_bounds
+    from objective import hole_elastic_model
     for engine, n in (("comsol", 2), ("tidy3d", 1)):
+        # (records without elastic_model are isotropic)
         opt = loop.make_optimizer(2, prior_results=prior, bounds=load_bounds(),
-                                  optical_engine=engine)
+                                  optical_engine=engine,
+                                  elastic_model=hole_elastic_model("iso"))
         if opt[0] == "optuna":
             assert len(opt[1].trials) == n, (engine, len(opt[1].trials))
 

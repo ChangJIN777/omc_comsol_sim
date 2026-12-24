@@ -14,18 +14,35 @@ diamond:
     C11: 1076.0
     C12: 125.0
     C44: 577.0
-  # Isotropic approximation (use only for quick estimates / surrogate):
+  # Isotropic approximation, documentation only (no code reads these four;
+  # the isotropic hole templates hold their own E = 1050 GPa, nu = 0.1):
   youngs_modulus_GPa: 1050.0
   poisson_ratio: 0.069
   # Bulk sound speeds (isotropic approx) for scaling estimates [m/s]:
   v_longitudinal: 17500.0
   v_transverse:   12800.0
 
+# Which cells use the cubic tensor above (C11/C12/C44 and density_kg_m3):
+#   hole  yes by default (run config `elastic: cubic`): written into the
+#         loaded template before every mechanical solve
+#         (comsol_client.set_cubic_elasticity). The hole templates are SAVED
+#         isotropic (E = 1050 GPa, nu = 0.1, the <100> uniaxial values; shear
+#         C44 is then 477 instead of 577 GPa); that material is overridden.
+#         `elastic: iso` keeps it (old behaviour and record ids). Same for
+#         every hole driver: run_one.py / run_loop.py / run_batch_rib.py
+#         (src/objective.py), run_opt_comsol.py and the scripts built on it
+#         (characterize_best, eval_*: --elastic / --rxtal-deg). comsol_batch.py
+#         cannot change the material and refuses the isotropic hole templates
+#         for mechanics unless --keep-template-elasticity.
+#   rib   yes, built into the template by comsol/build_omc_unitcell_rib.m
+#         (the numbers are copied there; the MPh drivers do not re-read them,
+#         comsol_batch.py passes C11/C12/C44 of this file with -pname).
+#   rib2  yes, written at run time like the hole cell.
 # NOTE on orientation: the anisotropy shifts mechanical bands by several %, so
-# fix the orientation early and keep it constant. The rib templates take it
-# from the run config, rib.rxtal_deg (template parameter rxt, rotation about
-# the slab normal): 0 = beam axis (z) and width (y) along <100> (default),
-# 45 = along <110>; multiples of 45 only. The hole templates are isotropic
-# (E = 1050 GPa, nu = 0.1) and have no orientation.
+# fix the orientation early and keep it constant. It comes from the run
+# config (rib.rxtal_deg, rib2.rxtal_deg, or the hole configs' rxtal_deg;
+# template parameter rxt, rotation about the slab normal x): 0 = beam axis (z)
+# and width (y) along <100> (default), 45 = along <110>; multiples of 45 only.
+# All templates share the frame thickness x, width y, beam z.
 # solver_orientation is documentation only: no code reads it.
 solver_orientation: "beam_axis_100"

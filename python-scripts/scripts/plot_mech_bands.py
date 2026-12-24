@@ -340,6 +340,27 @@ def celltype_of(rec):
     return "rib" if "th" in p or "s" in p else "hole"
 
 
+def elastic_text(rec, cell):
+    """The elastic model a record's bands were solved with, for labels.
+
+    From the record's `elastic_model` (hole records since the cubic tensor,
+    all rib2 records); otherwise the cell's template material: rib templates
+    are built cubic (rotation rxtal_deg), hole records without the field
+    were solved with the isotropic template (E = 1050 GPa, nu = 0.1).
+    """
+    em = rec.get("elastic_model")
+    if em:
+        if em.get("kind") == "cubic":
+            return "cubic %g/%g/%g GPa, rxtal %g deg" % (
+                em.get("C11_GPa"), em.get("C12_GPa"), em.get("C44_GPa"),
+                em.get("rxtal_deg") or 0.0)
+        return "isotropic E %g GPa, nu %g" % (em.get("E_GPa", 1050.0),
+                                              em.get("nu", 0.1))
+    if cell == "rib":
+        return "cubic (template), rxtal %g deg" % (rec.get("rxtal_deg") or 0.0)
+    return "isotropic E 1050 GPa, nu 0.1 (template)"
+
+
 def _arr(x):
     """[n_k, n_b] float array (None -> NaN), or None."""
     if x is None:
@@ -474,6 +495,7 @@ def analyze(entry, targets):
                notes=[n for n in [entry.get("note")] if n],
                mech_backend=rec.get("mech_backend"),
                optical_backend=rec.get("optical_backend"),
+               elastic=elastic_text(rec, cell),
                params=rec.get("params") or {}, score=rec.get("score"),
                score_version=rec.get("score_version"),
                mech_gap_mode=rec.get("mech_gap_mode") if cell == "rib" else
@@ -681,6 +703,7 @@ def summary_of(res):
         saved=(datetime.datetime.fromtimestamp(res["ts"]).isoformat(
             timespec="seconds") if res["ts"] else None),
         mech_backend=res["mech_backend"], optical_backend=res["optical_backend"],
+        elastic=res["elastic"],
         params_nm={k: v * 1e9 for k, v in p.items() if isinstance(v, (int, float))},
         score=res["score"], score_version=res["score_version"],
         mech_gap_mode=res["mech_gap_mode"],
@@ -802,8 +825,8 @@ def plot(res, path, ymax=None):
         ax.spines[side].set_color(MUTED)
     ax.grid(axis="y", color=CONE, lw=0.6, zorder=0)
 
-    head = "%s cell  |  %s  |  %s" % (res["celltype"], res["record_id"],
-                                      res["mech_gap_mode"])
+    head = "%s cell  |  %s  |  %s  |  %s" % (res["celltype"], res["record_id"],
+                                             res["mech_gap_mode"], res["elastic"])
     if res["score"] is not None:
         head += "  |  score %+.4f" % res["score"]
         if res["score_version"] is not None:
@@ -929,7 +952,7 @@ def plot_summary(results, path):
 
 
 INDEX_COLS = ["record_id", "celltype", "status", "saved", "mech_backend",
-              "score", "score_version", "mech_gap_mode", "has_bands", "n_k",
+              "elastic", "score", "score_version", "mech_gap_mode", "has_bands", "n_k",
               "recorded_gap", "recorded_center_GHz", "gap", "f_lower_GHz",
               "f_upper_GHz", "f_center_GHz", "in_window", "pen_window_m",
               "sym_gap", "antisym_gap", "complete_gap", "largest_gap",
@@ -943,7 +966,8 @@ def index_row(s, outdir):
     gv = lambda n: (gaps.get(n) or {}).get("normalized_gap")  # noqa: E731
     return dict(
         record_id=s["record_id"], celltype=s["celltype"], status=s["status"],
-        saved=s["saved"], mech_backend=s["mech_backend"], score=s["score"],
+        saved=s["saved"], mech_backend=s["mech_backend"],
+        elastic=s["elastic"], score=s["score"],
         score_version=s["score_version"], mech_gap_mode=s["mech_gap_mode"],
         has_bands=int(s["has_bands"]), n_k=s["n_k"],
         recorded_gap=s["recorded"]["mechanical_gap"],

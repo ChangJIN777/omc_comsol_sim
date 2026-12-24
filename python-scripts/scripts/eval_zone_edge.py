@@ -29,7 +29,9 @@ from comsol_client import get_model
 from database import save_result
 
 sys.path.insert(0, os.path.dirname(__file__))
-from run_opt_comsol import evaluate, _make_id, _save_json
+from run_opt_comsol import evaluate, _make_id, _save_json, add_elastic_cli, elastic_cli
+from geometry import diamond_index
+from objective import record_elastic_tag
 
 _TEMPLATE = os.path.join(os.path.dirname(__file__), "..", "comsol",
                          "omc_unitcell_iso.mph")
@@ -92,7 +94,9 @@ def main():
     ap.add_argument("--out-json", default="results/opt_results.json")
     ap.add_argument("--max-points", type=int, default=None,
                     help="Limit number of points evaluated (for quick testing)")
+    add_elastic_cli(ap)
     args = ap.parse_args()
+    elastic, rxtal, etag = elastic_cli(ap, args)
 
     bounds = load_bounds()
     model = get_model(_TEMPLATE)
@@ -116,7 +120,10 @@ def main():
     n_new = 0
     for i, u in enumerate(pts):
         g = u_to_geometry(u, bounds)
-        uid = _make_id(u)
+        # the id evaluate() gives this cell (wedge template, repo index,
+        # this elastic model): records of another elastic model are not
+        # skipped
+        uid = _make_id(g.as_dict(), "wedge", diamond_index(), None, etag)
         if uid in seen_ids:
             print(f"[{i:2d}] a={g.a*1e9:.0f} hx={g.hx*1e9:.0f} -- already evaluated, skip")
             continue
@@ -141,7 +148,8 @@ def main():
                            n_bands_mech=args.n_bands_mech,
                            n_bands_opt=args.n_bands_opt,
                            study_mech=args.study_mech,
-                           study_opt=args.study_opt)
+                           study_opt=args.study_opt,
+                           elastic=elastic, rxtal_deg=rxtal)
         except Exception as e:
             print(f"  [FAIL] {e}")
             continue
@@ -157,7 +165,9 @@ def main():
               f"f_m={rec.get('f_m_GHz', 0.0):.2f}GHz  score={rec['score']:+.4f}")
 
     print(f"\n=== Done: {n_new} new evaluations ===")
-    successful = [r for r in results if r.get("status") == "success"]
+    # summary over THIS elastic model only (others are not comparable)
+    successful = [r for r in results if r.get("status") == "success"
+                  and record_elastic_tag(r) == etag]
     if successful:
         best = max(successful, key=lambda r: r.get("score", -999))
         print(f"Overall best: score={best['score']:+.4f}  "
