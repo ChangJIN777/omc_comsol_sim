@@ -54,8 +54,8 @@ A   = unitCellAdapter_rib2();
 cfg = A.defaultCfg();
 
 %% ===================== CONFIGURATION =====================
-cfg.solverBackend = 'surrogate';      % dry run: FABRICATED numbers, seconds
-% cfg.solverBackend = 'comsol';       % the real study
+% cfg.solverBackend = 'surrogate';      % dry run: FABRICATED numbers, seconds
+cfg.solverBackend = 'comsol';       % the real study
 
 % --- nominal design (SI, metres). notchHx / notchHy are SEMI-axes ------------
 % bayesopt_rib2_run1/12202026_160211, eval 89 (best for an 8.5 GHz target).
@@ -86,7 +86,7 @@ ft.snapStep = 0;          % m. > 0 rounds every grid value to this step
                           % (1e-9 = integer nm); 0 = exact fractions
 
 % --- Monte Carlo ----------------------------------------------------------------
-ft.nSamples  = 50;        % distorted cells (the nominal is solved in addition)
+ft.nSamples  = 20;        % distorted cells (the nominal is solved in addition)
 ft.weights   = 'uniform'; % 'uniform' over the grid levels | 'gauss' (truncated)
 ft.sigmaFrac = 0.5;       % 'gauss' only: sigma = sigmaFrac*bound (0.5 -> bound = 2 sigma)
 ft.seed      = 1;         % RNG seed of the sample plan
@@ -95,7 +95,8 @@ ft.seed      = 1;         % RNG seed of the sample plan
 % keeps its own grid, bound and weights; only how they move together changes).
 % rho > 0: a sample with a wider beam tends to be thicker as well. rho = 1 locks
 % them (same fraction of their bound); {} = all independent.
-ft.corr      = {'beamW', 'th', 0.8};
+% ft.corr      = {'beamW', 'th', 0.8};
+ft.corr      =  {};
 
 % --- what is solved ---------------------------------------------------------------
 ft.doOptics    = true;    % also run the optical X-point solve (R, m). It is one
@@ -120,8 +121,8 @@ ft.savePlots  = true;
 cfg.minFeature   = 40e-9;     % m, fabrication floor (validateRib2Params)
 cfg.minTipRadius = 10e-9;     % m, notch-bottom radius notchHx^2/notchHy; 0 = off
 cfg.rxtal     = 45;           % deg, beam along <110>
-cfg.kpts      = 8;            % Gamma-X: kpts + 1 = 9 k-points
-cfg.nbands    = 16;           % LOWEST modes per sector
+cfg.kpts      = 7;            % Gamma-X: kpts + 1 = 9 k-points
+cfg.nbands    = 5;           % LOWEST modes per sector
 cfg.mechShift = 0;            % Hz; must stay at 0 (completeGap needs the lowest bands)
 cfg.meshSize  = 4;
 cfg.mechGap.sectors = {'sym', 'asym'};

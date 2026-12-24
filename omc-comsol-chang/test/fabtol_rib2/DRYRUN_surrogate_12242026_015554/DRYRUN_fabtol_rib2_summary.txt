@@ -1,0 +1,31 @@
+==================== FABRICATION TOLERANCE: rib2 ====================
+*** SYNTHETIC: surrogate backend. NOT physics. ***
+design   bayesopt_rib2_run1 eval 89: a 453.0, beamW 750.0, notchHx 65.0, notchHy 246.0, th 333.0 nm
+box      notchHx +-10% (+-6.5 nm), notchHy +-10% (+-24.6 nm), th +-10% (+-33.3 nm), beamW +-6.67% (+-50 nm); 21 levels each, uniform weights, seed 1
+nominal  status no_gap: midGap NaN GHz, gapSize 0.0000 GHz (gapFrac 0.0000)
+samples  20 drawn, 20 done: 2 with a gap, 18 no_gap, 0 unfab, 0 failed
+
+SPREAD (midGap, gapSize, gapFrac: samples WITH a gap only)
+                          n   nominal      mean       std       min        p5       p50       p95       max  std/nom    shift
+  midGap [GHz]            2       NaN    8.9437    0.0350    8.9189    8.9214    8.9437    8.9660    8.9685     NaN%     NaN%
+  gapSize [GHz]           2    0.0000    0.0245    0.0164    0.0129    0.0141    0.0245    0.0349    0.0361     NaN%     NaN%
+  gapSize, no gap = 0    20    0.0000    0.0024    0.0084    0.0000    0.0000    0.0000    0.0141    0.0361     NaN%     NaN%
+  gapFrac [%]             2    0.0000    0.2735    0.1822    0.1447    0.1576    0.2735    0.3894    0.4023     NaN%     NaN%
+  optical R              20    1.0000    1.0000    0.0000    1.0000    1.0000    1.0000    1.0000    1.0000    0.00%   +0.00%
+  optical clearance m    20   -0.0328   -0.0385    0.0159   -0.0717   -0.0629   -0.0354   -0.0162   -0.0080   48.44%  -17.24%
+  std/nom = std/|nominal|;  shift = (mean - nominal)/|nominal|
+
+YIELD (of the 20 samples with a definite outcome; failed solves excluded)
+  fabricable                         20 / 20   = 100.0 % (+-0.0)
+  complete gap present                2 / 20   =  10.0 % (+-6.7)
+  gapSize >= 1 GHz                    0 / 20   =   0.0 % (+-0.0)
+  midGap in [8, 9] GHz                2 / 20   =  10.0 % (+-6.7)
+  gapSize AND midGap criteria         0 / 20   =   0.0 % (+-0.0)
+
+SENSITIVITY (least squares on the samples with a gap: FOM = c0 + sum_j slope_j*delta_j)
+  NOTE 18 no_gap samples are left out, so the fit only describes the part of the box where the gap survives.
+  midGap: not fitted (2 samples with a gap, at least 6 needed)
+  gapSize: not fitted (2 samples with a gap, at least 6 needed)
+  std. beta = slope*std(delta)/std(FOM); % of var. = beta^2/sum(beta^2)
+*** SYNTHETIC: surrogate backend. NOT physics. ***
+log -> .\test\fabtol_rib2\DRYRUN_surrogate_12242026_015554\DRYRUN_fabtol_rib2_log.txt

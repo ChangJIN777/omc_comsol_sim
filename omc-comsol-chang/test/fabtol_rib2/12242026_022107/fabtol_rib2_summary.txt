@@ -1,0 +1,40 @@
+==================== FABRICATION TOLERANCE: rib2 ====================
+design   bayesopt_rib2_run1 eval 89: a 453.0, beamW 750.0, notchHx 65.0, notchHy 246.0, th 333.0 nm
+box      notchHx +-10% (+-6.5 nm), notchHy +-10% (+-24.6 nm), th +-10% (+-33.3 nm), beamW +-6.67% (+-50 nm); 21 levels each, uniform weights, seed 1
+nominal  status ok: midGap 8.6073 GHz, gapSize 1.1737 GHz (gapFrac 0.1364)
+samples  20 drawn, 20 done: 20 with a gap, 0 no_gap, 0 unfab, 0 failed
+
+SPREAD (midGap, gapSize, gapFrac: samples WITH a gap only)
+                          n   nominal      mean       std       min        p5       p50       p95       max  std/nom    shift
+  midGap [GHz]           20    8.6073    8.5323    0.2926    7.9606    8.0866    8.5887    8.8710    9.0620    3.40%   -0.87%
+  gapSize [GHz]          20    1.1737    1.0011    0.2464    0.3711    0.4943    1.0491    1.2566    1.2710   20.99%  -14.71%
+  gapSize, no gap = 0    20    1.1737    1.0011    0.2464    0.3711    0.4943    1.0491    1.2566    1.2710   20.99%  -14.71%
+  gapFrac [%]            20   13.6363   11.7763    3.0191    4.2534    5.7585   12.2595   14.8773   15.3790   22.14%  -13.64%
+  optical R              20    0.0341    0.3073    0.4212    0.0046    0.0121    0.0597    1.0000    1.0000 1234.94% +800.91%
+  optical clearance m    20    0.0215    0.0144    0.0196   -0.0245   -0.0121    0.0147    0.0417    0.0590   90.95%  -33.17%
+  std/nom = std/|nominal|;  shift = (mean - nominal)/|nominal|
+
+YIELD (of the 20 samples with a definite outcome; failed solves excluded)
+  fabricable                         20 / 20   = 100.0 % (+-0.0)
+  complete gap present               20 / 20   = 100.0 % (+-0.0)
+  gapSize >= 1 GHz                   13 / 20   =  65.0 % (+-10.7)
+  midGap in [8, 9] GHz               18 / 20   =  90.0 % (+-6.7)
+  gapSize AND midGap criteria        11 / 20   =  55.0 % (+-11.1)
+
+SENSITIVITY (least squares on the samples with a gap: FOM = c0 + sum_j slope_j*delta_j)
+  midGap   (n = 20, R^2 = 0.900, rms residual 104.1 MHz)
+    parameter      MHz per +1 %      MHz at +bound  std. beta    % of var.
+    notchHy              -29.59             -295.9     -0.707         43.1
+    beamW                -54.19             -361.3     -0.646         35.9
+    th                   +23.74             +237.4     +0.480         19.8
+    notchHx               +6.33              +63.3     +0.119          1.2
+    linear worst case over the box: +-957.8 MHz
+  gapSize   (n = 20, R^2 = 0.291, rms residual 233.4 MHz)
+    parameter      MHz per +1 %      MHz at +bound  std. beta    % of var.
+    notchHx              +20.91             +209.1     +0.468         77.9
+    beamW                +16.32             +108.8     +0.231         18.9
+    th                    -3.92              -39.2     -0.094          3.1
+    notchHy               +0.23               +2.3     +0.006          0.0
+    linear worst case over the box: +-359.4 MHz
+  std. beta = slope*std(delta)/std(FOM); % of var. = beta^2/sum(beta^2)
+log -> .\test\fabtol_rib2\12242026_022107\fabtol_rib2_log.txt
