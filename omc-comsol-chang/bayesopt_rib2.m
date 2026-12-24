@@ -61,16 +61,16 @@ A   = unitCellAdapter_rib2();
 cfg = A.defaultCfg();           % every default and its source is in the adapter
 
 %% ===================== CONFIGURATION =====================
-cfg.solverBackend = 'surrogate';
-% cfg.solverBackend = 'comsol';
+% cfg.solverBackend = 'surrogate';
+cfg.solverBackend = 'comsol';
 
 % --- design variables: bounds in INTEGER nm ---------------------------------
 % The box of python-scripts/configs/bounds.yaml (rib2.variables).
-cfg.vars.a.search       = true;   cfg.vars.a.bounds       = [300  750];  % period
-cfg.vars.beamW.search   = true;   cfg.vars.beamW.bounds   = [500 1500];  % full width
+cfg.vars.a.search       = true;   cfg.vars.a.bounds       = [300  900];  % period
+cfg.vars.beamW.search   = false;   cfg.vars.beamW.bounds   = 750e-9;  % full width
 cfg.vars.notchHx.search = true;   cfg.vars.notchHx.bounds = [ 40  300];  % SEMI-axis along the beam
 cfg.vars.notchHy.search = true;   cfg.vars.notchHy.bounds = [ 50  500];  % SEMI-axis = notch depth
-cfg.vars.th.search      = false;  cfg.vars.th.fixed       = 330e-9;      % thickness, FIXED (user decision)
+cfg.vars.th.search      = false;  cfg.vars.th.fixed       = 333e-9;      % thickness, FIXED (user decision)
 % Single-mode input: above beamW ~ 900 nm the plain beam also guides the next
 % TE-like mode of the same symmetry near 1500 nm, and f2 may then be that mode
 % instead of band 2. NOT enforced. To enforce it:
@@ -83,7 +83,7 @@ cfg.minTipRadius = 10e-9;    % m: notch-bottom radius notchHx^2/notchHy. NOT a P
                              % rule; keeps the mesh able to resolve the tip. 0 = off
 
 % --- model --------------------------------------------------------------------
-cfg.rxtal     = 0;           % beam along <100> (Python rxt = 0); 45 = <110>
+cfg.rxtal     = 45;           % beam along <100> (Python rxt = 0); 45 = <110>
 cfg.kpts      = 8;           % mechanical k-points Gamma-X: kpts+1 = 9 (Python n_k)
 cfg.nbands    = 16;          % mechanical modes per sector, the LOWEST ones
 cfg.mechShift = 0;           % Hz, mechanical eigenvalue shift. Must stay at (or very
@@ -107,7 +107,7 @@ cfg.optX.llTol        = 0;          % band 1 found: f1 < c/(2a)*(1 - llTol)
 cfg.gapField  = 'full';              % (must exist in the solveBands result)
 cfg.gapSelect = 'complete';          % complete gap of the sectors below
 cfg.mechGap.sectors = {'sym', 'asym'};   % y-even and y-odd
-cfg.mechGap.fWindow = [4e9 12e9];    % Hz; the gap CENTRE must lie in here
+cfg.mechGap.fWindow = [5e9 10e9];    % Hz; the gap CENTRE must lie in here
                                      % (Python: within +-50 % of 8 GHz)
 
 % --- score (HIGHER is better) -----------------------------------------------------
@@ -130,8 +130,8 @@ cfg.failMode  = 'nan';
 cfg.failScore = [];
 
 % --- budget -----------------------------------------------------------------
-cfg.numSeedPoints  = 12;     % Python n_init
-cfg.maxEvaluations = 80;     % Python n_iter (TOTAL, seeds included)
+cfg.numSeedPoints  = 20;     % Python n_init
+cfg.maxEvaluations = 100;     % Python n_iter (TOTAL, seeds included)
 cfg.runTag = 'bayesopt_rib2_run1';
 
 %% ===================== RUN =====================
