@@ -19,12 +19,12 @@ clear P;
 P.xsect    = 'rect';
 P.beamMat  = 'diamond';     % read by runBands before the builder runs
 P.celltype = 'rib2';
-P.a        = 446e-9;        % period along the beam (x)
+P.a        = 453e-9;        % period along the beam (x)
 P.beamW    = 750e-9;        % full outer width, tooth tip to tooth tip (y)
-P.th       = 330e-9;        % slab thickness (z). Template value; the Python
+P.th       = 333e-9;        % slab thickness (z). Template value; the Python
                             % pipeline's default fixed_t is 250e-9.
-P.notchHx  = 118e-9;        % notch semi-axis along x (opening 2*notchHx = 300 nm)
-P.notchHy  = 208e-9;        % notch semi-axis along y = notch depth per wall
+P.notchHx  = 65e-9;        % notch semi-axis along x (opening 2*notchHx = 300 nm)
+P.notchHy  = 246e-9;        % notch semi-axis along y = notch depth per wall
                             % -> core beamW - 2*notchHy = 200 nm,
                             %    tooth a - 2*notchHx    = 200 nm
 P.minFeature = 40e-9;       % fabrication floor (bounds.yaml rib2); 0 = off
@@ -34,7 +34,7 @@ P.holeatedge  = 0;          % read by runBands before the builder runs; unused h
 P.run_optical = 0;          % rib2 is mechanics only
 
 P.kpts   = 10;              % no. of k-points, EXCLUDING gamma point
-P.nbands = 12;              % no. of bands per symmetry sector
+P.nbands = 5;              % no. of bands per symmetry sector
 
 P.TwoSymPlanes  = 1;        % solve all four y/z symmetry sectors; ds.symy_symz
                             % is the even-even (breathing-like) family
